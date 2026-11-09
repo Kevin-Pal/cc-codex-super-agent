@@ -2,18 +2,39 @@
 
 ## 0.4.2 — 2026-11-09
 
-Changes since 0.3.0:
+Final release of the 0.4 line. Changes since 0.3.0, grouped by what you will notice.
 
-- Read selected-thread `status`, bounded/paginated public `history` and per-Router `unread` messages. The CLI records delivery after successful output; hidden message suffixes remain unread. Reading does not adopt a session or change its control.
-- Keep human input fresh across follow-ups: detect additions inside a managed turn, distinguish recorded Router steering, and block an outdated queued task. Cancel queued work before syncing and sending its revision.
-- Make acceptance proportionate with L1 simple checks, L2 code review and L3 deeper cross-verification. The Router checks artifacts and guides repairs; READY remains separate from acceptance.
-- Reduce repeated task echo: compact review replies, prompt-free result/inbox by default (`--with-prompt` restores it), and short Router input previews. Proven Router-authored inputs are excluded from unread receipts; human/unknown inputs and Worker output retain fragment-based delivery.
-- Keep delegated Workers out of Desktop-only interactive questions. Disable the two native question tools when session configuration takes effect; continued loaded sessions also receive a conservative-choice/BLOCKED reporting rule.
-- Acknowledge a FAILED task once with `review --verdict reject --note TEXT`, entering DISMISSED while preserving the error/result and removing review reminders.
-- Refuse malformed owned instruction markers before installation writes. Preserve the launcher's interpreter on reinstall; offer explicit `install --python PATH` and preview interpreter changes.
-- Have doctor report missing scoped Claude sandbox exemptions without modifying settings or suggesting daemon/hook/install/uninstall exemptions.
+### See what a Worker is doing
 
-Upgrade from source with preview/apply, then restart an older coordinator through its idle-restart protocol. Python 3.11+ and an existing native Codex control endpoint remain prerequisites. Loaded native sessions may ignore resume configuration overrides; see SETUP and the interaction guide. Private account settings and operator migrations are not part of this snapshot.
+- `ai-work status`, `ai-work history` (paginated) and `ai-work unread` show a Worker's current state, its recent public messages and what is new since the Router last looked. Reading never takes over a session or changes who controls it.
+- Messages you type directly into a Worker in Codex Desktop are detected, including ones added in the middle of a Router-managed turn. A queued task written before your message is blocked instead of silently overriding you. To revise queued work, cancel it, sync and send the new version.
+
+### Acceptance matched to risk
+
+- The Router now picks a review depth per task: **L1** quick check, **L2** inspect the code and checks, **L3** deeper cross-verification. A Worker reporting READY is still not the same as the Router accepting the work.
+- A FAILED task can be acknowledged once with `ai-work review TASK_ID --verdict reject --note TEXT`. It becomes DISMISSED: the error is kept, and the review reminders stop.
+
+### Less noise in the Router's context
+
+- `review` replies are compact. `result` and `inbox` no longer repeat the original task text unless you pass `--with-prompt`. The Router's own messages show as short previews and are not counted as unread.
+- Delegated Workers no longer try Desktop-only "ask the user" tools. For new sessions those tools are switched off. Every task also tells the Worker to make a conservative choice or report BLOCKED with concrete questions.
+
+### Safer installs
+
+- The installer refuses to write if the begin/end markers around its own block in your global instruction files are broken, so it cannot mangle surrounding text.
+- Reinstalling keeps the Python interpreter your launcher already uses. To change it, pass `install --python PATH`; the preview shows the change.
+- `ai-work doctor` reports missing Claude sandbox exemptions for `ai-work` commands. It does not edit your settings, and it never suggests exempting the daemon, hooks or the installer.
+
+### Documentation
+
+- New design rationale: why the Router is a manager, not a relay ([router-harness-rationale.md](docs/router-harness-rationale.md)). README sections summarize it in English and Chinese.
+- A docs index ([docs/README.md](docs/README.md)) separates the current contract, background and history.
+
+### Upgrading
+
+Install from a checkout or source archive with the usual preview, then `--apply` (see [SETUP.md](SETUP.md)). Let active Worker turns finish, then restart the coordinator with its idle restart; updated files do not change a daemon that is already running. Requirements: Python 3.11+ and an existing native Codex control endpoint. Already loaded native sessions may ignore new session configuration until they are reloaded.
+
+Validation for this snapshot: 207 synthetic tests; publication file and history checks; a temporary-HOME install, doctor, hook and synthetic-task simulation; and a secret scan. It was used day to day with Claude Code 2.1.317 and Codex 0.167.0 on Linux. macOS was not re-validated for 0.4.2.
 
 ## Documentation — interaction and deterministic mechanics
 
