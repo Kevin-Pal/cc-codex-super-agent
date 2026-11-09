@@ -392,5 +392,7 @@ class AnchorTests(unittest.TestCase):
         self.m._dispatch(self.m.store.task(task['task_id'])); self.complete(a['worker']['id'])
         with patch('claude_codex_workflow.workspaces.users_of', return_value=['native-context-grace']):
             self.m.review(task['task_id'], 'r', True, 'verified')
-        self.m._schedule_once()
+        # Some runtimes expose process-relative monotonic time starting near zero.
+        with patch('claude_codex_workflow.manager.time.monotonic', return_value=self.m.last_cleanup + 31):
+            self.m._schedule_once()
         self.assertEqual(self.m.workspace('r', a['sync']['workspace'])['state'], 'CLEANED')

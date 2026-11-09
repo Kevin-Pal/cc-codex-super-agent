@@ -11,6 +11,11 @@ from pathlib import Path
 from .service import call, restart_daemon, serve
 from .store import TERMINAL
 
+ROUTER_COMMANDS = (
+    "open", "sync", "send", "adopt", "list", "result", "inbox", "review", "cancel", "control", "events", "direct", "router", "steer", "takeover",
+    "inspect", "repair", "workspace", "status", "history", "unread",
+)
+
 
 def parser():
     p = argparse.ArgumentParser(prog="ai-work")
@@ -22,7 +27,7 @@ def parser():
     action.add_argument("--restart", action="store_true")
     daemon.add_argument("--when-idle", action="store_true")
     daemon.add_argument("--timeout", type=float, default=300)
-    for name in ["open", "sync", "send", "adopt", "list", "result", "inbox", "review", "cancel", "control", "events", "direct", "router", "steer", "takeover", "inspect", "repair", "workspace"]:
+    for name in ROUTER_COMMANDS:
         c = sub.add_parser(name)
         c.add_argument("--router", default=os.environ.get("CCW_ROUTER_ID") or os.environ.get("CLAUDE_CODE_SESSION_ID"))
         if name in {"open", "adopt", "router"}:
@@ -41,8 +46,16 @@ def parser():
             c.add_argument("--isolation", choices=["none", "worktree"], default="none")
             c.add_argument("--repo")
             c.add_argument("--base")
-        if name == "inspect":
+        if name in {"inspect", "status", "history", "unread"}:
             c.add_argument("thread_id")
+        if name in {"history", "unread"}:
+            c.add_argument("--turns", type=int, default=5)
+            c.add_argument("--max-chars", type=int, default=16000)
+            c.add_argument("--cursor")
+        if name in {"status", "history"}:
+            c.add_argument("--details", action="store_true")
+        if name == "unread":
+            c.add_argument("--ack", help="Programmatic receipt; ordinary CLI history/unread delivery acknowledges automatically")
         if name == "repair":
             c.add_argument("--reason", required=True)
             c.add_argument("--reload", action="store_true")
@@ -74,6 +87,8 @@ def parser():
             c.add_argument("--queue-minutes", type=int, default=45)
         if name in {"result", "review", "cancel"}:
             c.add_argument("task_id")
+        if name in {"result", "inbox"}:
+            c.add_argument("--with-prompt", action="store_true", help="Include the original Router task prompt")
         if name == "result":
             c.add_argument("--wait", type=int, default=0)
         if name == "review":
@@ -107,6 +122,8 @@ def parser():
     c = sub.add_parser("install")
     c.add_argument("--home", type=Path, default=Path.home())
     c.add_argument("--role", choices=["router", "worker", "both"], default="both")
+    c.add_argument("--python", dest="python_executable", type=Path,
+                   help="Explicit Python 3.11+ path; default preserves the existing launcher, or uses /usr/bin/python3 on first install")
     c.add_argument("--apply", action="store_true")
     c = sub.add_parser("uninstall")
     c.add_argument("--home", type=Path, default=Path.home())
@@ -160,8 +177,18 @@ def main(argv=None):
                 if not wait or result["state"] in TERMINAL or time.monotonic() >= end:
                     break
                 time.sleep(.5)
-        print(json.dumps({"ok": True, "result": result}, ensure_ascii=False))
+        print(json.dumps({"ok": True, "result": result}, ensure_ascii=False), flush=True)
+        if command in {"history", "unread"} and result.get("view_token"):
+            # Delivery bookkeeping is deterministic, not another model decision.
+            # If output or this receipt fails, leave data unread (at-least-once).
+            try:
+                call("unread", {"thread_id": a["thread_id"], "router": a["router"],
+                                "ack": result["view_token"]}, autostart=False)
+            except Exception:
+                pass  # Never replace a delivered result or ask the model to repair a receipt.
         return 0
+    except BrokenPipeError:
+        return 1
     except Exception as error:
         print(json.dumps({"ok": False, "error": str(error)}, ensure_ascii=False))
         return 1

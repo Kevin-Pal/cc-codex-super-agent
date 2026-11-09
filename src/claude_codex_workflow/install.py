@@ -11,7 +11,6 @@ import shlex
 import shutil
 import stat
 import subprocess
-import sys
 import tempfile
 from pathlib import Path
 
@@ -27,6 +26,18 @@ COMMON = (Path(__file__).resolve().parents[2] / "rules/entries/project-policy.md
 
 
 def block(text, content):
+    opened = False
+    for marker in re.findall(re.escape(START) + "|" + re.escape(END), text):
+        if marker == START:
+            if opened:
+                raise ValueError("Malformed collaboration markers: nested begin; repair the entry before installing")
+            opened = True
+        else:
+            if not opened:
+                raise ValueError("Malformed collaboration markers: unmatched end; repair the entry before installing")
+            opened = False
+    if opened:
+        raise ValueError("Malformed collaboration markers: unmatched begin; repair the entry before installing")
     text = re.sub(re.escape(START) + r".*?" + re.escape(END) + r"\s*", "", text, flags=re.S).rstrip()
     return text + "\n\n" + START + "\n" + content.rstrip() + "\n" + END + "\n"
 
@@ -81,7 +92,41 @@ def owned_hook(command):
     return "ai-work hook " in command
 
 
-def install(home=Path.home(), role="both", apply=False):
+def launcher_python(binary, explicit=None):
+    previous = None
+    if binary.exists():
+        text = binary.read_text()
+        if "claude_codex_workflow.cli" not in text:
+            raise ValueError("ai-work is already owned by another program")
+        for line in text.splitlines():
+            if not line.startswith("exec "):
+                continue
+            try:
+                tokens = shlex.split(line)
+            except ValueError:
+                continue
+            if len(tokens) == 5 and tokens[2:] == ["-m", "claude_codex_workflow.cli", "$@"] and Path(tokens[1]).is_absolute():
+                previous = tokens[1]
+                break
+        if previous is None and explicit is None:
+            raise ValueError("Cannot determine the existing ai-work interpreter; choose an absolute Python 3.11+ path with --python")
+    source = "explicit" if explicit is not None else "existing_launcher" if previous else "system_default"
+    chosen = str(Path(explicit).expanduser()) if explicit is not None else previous or "/usr/bin/python3"
+    if not Path(chosen).is_absolute():
+        raise ValueError("--python requires an absolute Python 3.11+ executable path")
+    try:
+        probe = subprocess.run([chosen, "-c", "import json,sys; print(json.dumps(list(sys.version_info[:3])))"],
+                               capture_output=True, text=True, timeout=5, check=True)
+        version = json.loads(probe.stdout)
+        if not isinstance(version, list) or len(version) != 3 or any(type(n) is not int for n in version) or tuple(version) < (3, 11):
+            raise ValueError("Python version is below 3.11 or unverified")
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        raise ValueError("Cannot verify Python 3.11+ at " + chosen + "; choose a supported interpreter with --python") from error
+    return {"launcher_interpreter": chosen, "previous_launcher_interpreter": previous,
+            "launcher_interpreter_changed": chosen != previous, "launcher_interpreter_source": source}
+
+
+def install(home=Path.home(), role="both", apply=False, python_executable=None):
     home = Path(home).expanduser().resolve()
     source = Path(__file__).resolve().parents[2]
     required = [p for folder in ["src", "skills", "docs", "rules", "templates"] for p in (source / folder).rglob("*") if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc"]
@@ -103,10 +148,9 @@ def install(home=Path.home(), role="both", apply=False):
         changes[str(path)] = {"before": before, "after": {"kind": "symlink", "target": str(target)}}
 
     link(current, release)
-    launcher = "#!/bin/sh\nCCW_SOURCE=" + shlex.quote(str(current / "src")) + '\nexport PYTHONPATH="$CCW_SOURCE${PYTHONPATH:+:$PYTHONPATH}"\nexec ' + shlex.quote(sys.executable) + ' -m claude_codex_workflow.cli "$@"\n'
     binary = home / ".local/bin/ai-work"
-    if binary.exists() and "claude_codex_workflow.cli" not in binary.read_text():
-        raise ValueError("ai-work is already owned by another program")
+    interpreter = launcher_python(binary, python_executable)
+    launcher = "#!/bin/sh\nCCW_SOURCE=" + shlex.quote(str(current / "src")) + '\nexport PYTHONPATH="$CCW_SOURCE${PYTHONPATH:+:$PYTHONPATH}"\nexec ' + shlex.quote(interpreter["launcher_interpreter"]) + ' -m claude_codex_workflow.cli "$@"\n'
     put(binary, launcher, 0o755)
     managed_sources = (home / ".agents/global/shared.md").is_file() and (home / ".agents/global/codex.md").is_file() and (home / ".local/bin/agents-sync").is_file()
     if role in {"router", "both"}:
@@ -147,15 +191,16 @@ def install(home=Path.home(), role="both", apply=False):
             shared = home / ".agents/global/shared.md"
             put(shared, block(shared.read_text(), SHARED + "\n\n" + COMMON))
             codex = home / ".agents/global/codex.md"
-            put(codex, block(codex.read_text(), entry("worker")))
+            text = codex.read_text()
+            put(codex, block(text, entry("worker")))
         else:
             target = home / ".codex/AGENTS.md"
             text = target.read_text() if target.exists() else ""
             put(target, block(text, entry("worker")))
     changes = {p: record for p, record in changes.items() if record["before"] != record["after"]}
-    result = {"version": __version__, "release": str(release), "role": role, "apply": apply,
+    result = {"version": __version__, "release": str(release), "role": role, "apply": apply, **interpreter,
               "changed_paths": list(changes), "provider_fields_modified": [], "restart_existing_sessions": False,
-              "recommended_next_step": "Save work, exit the one active Claude process, then claude --resume <session-id>; no second concurrent resume. Run ai-work doctor."}
+              "recommended_next_step": "Reload the Router settings/skills supported by your client, or resume its existing session; run ai-work doctor."}
     if not apply:
         return result
     daemon = peek_runtime(home)

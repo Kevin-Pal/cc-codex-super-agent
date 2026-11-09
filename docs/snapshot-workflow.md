@@ -9,3 +9,5 @@
 7. Keep publication/package/tag automation disabled unless explicitly requested. The owner handles visibility for the first snapshot.
 
 Future maintainers may develop generic improvements here; private operator configuration and Claude's internal provider maintenance do not belong in this codebase. Local pre-push checks assist review but do not replace it.
+
+Public releases maintain one stable line: when a new minor line is promoted in the maintained source, prepare the previous line's final tested patch. Security/privacy fixes may be exported earlier. Preparation, push, tag and Release creation remain separate decisions; a prepared local branch grants no publication authority.

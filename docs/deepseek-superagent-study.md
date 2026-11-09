@@ -29,7 +29,7 @@
 
 ## 我们有意保留的不同目标
 
-用户进一步确认 Router 要替人承担判断和验收，模型档位不自动改变这项目标；借鉴调度/隔离实现，保留自身职责，见 [责任与程序优先原则](router-accountability.md)。
+用户进一步确认：Router 要替人承担判断和验收，这个目标不随外部框架或模型档位自动降低。为什么只做路由的中间层不会给人减负，见 [核心论证](router-harness-rationale.md#核心论证中间层要接走人的工作而不是传话)。借鉴实现机制，不照搬纯路由职责；确定性约束、模型判断与已实现覆盖分别审查，见 [Router 责任原则](router-accountability.md)。
 
 原型的主会话提示非常克制：只作路由，避免代码调查、技术决策和替 Worker 写实施/验收计划。我们的 Claude 还承担理解人的隐含要求、提示约束、亲自验收、设计和最终加工，因此不能照抄这组禁令；较强 Router 模型的使用经验也不能被“轻量 Router 已足够”直接推翻。[原型派发提示](https://github.com/deepseek-ai/dsh-superagent-prototype/blob/6337fc823ce20251c8de8085948165c81aaa701e/prompts/dispatch.md)。
 

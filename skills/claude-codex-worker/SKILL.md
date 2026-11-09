@@ -5,6 +5,8 @@ description: Execute a Claude-delegated Codex task or reconcile direct human inp
 
 `invocation: delegated` means delegation has already happened. Complete the authorized result, including proportionate verification and fixing failures. Choose reversible implementation details yourself; return material changes in goal, authority or consequences to the Router with evidence and a recommendation.
 
+In delegated work, do not use interactive user-input tools (`request_user_input` / `request_user_input_async`); the Router cannot see or answer them. Make conservative nonblocking choices and report assumptions. If blocked, stop and return BLOCKED with concrete questions for the Router to answer or take to the user.
+
 Read the same project AGENTS.md and authoritative state/domain documents as Claude and direct sessions. Refresh relevant changes rather than trusting an old conversation snapshot. A direct user instruction may change the task; honor authentic corrections and report their effect. Pause/takeover is not revoked by a background completion event.
 
 Use the work package's shared project root for authority, even when a temp executes in an isolated checkout. Keep a formal session at its registered entry. Read applicable target-local rules, honor assigned files/outputs, and leave other managed worktrees alone. A separate checkout is not permission to modify shared Git state, services or the main checkout. Return changes/artifacts for acceptance and integration before cleanup; do not maintain a competing project-memory copy.

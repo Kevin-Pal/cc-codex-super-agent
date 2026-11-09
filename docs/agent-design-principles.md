@@ -37,6 +37,30 @@ Regression tests should target information loss and conflicting state: missed ho
 
 Some behavior must remain judgment-based or TBD: interpreting an ambiguous human correction, identifying the real author behind an arbitrary native user-role message, judging a visual result, or accepting an unfamiliar integration strategy. Do not replace uncertainty with a confident regex or a long instruction checklist.
 
+## Writing and slimming model-facing text
+
+Skills, hook text, work-package footers, templates and global entries are model-facing text. Change them with the official skill-authoring method (Anthropic skill-creator; superpowers writing-skills) rather than by intuition:
+
+- A skill description states only when to use it. The body is the entry and core loop; task-oriented references and `--help` own syntax; design docs own reasons. One fact lives in one place.
+- Inject fixed rules once per session (SessionStart, which also fires after compaction) and per prompt only the state that changed. A known invariant belongs in code or a hook check, not in more prose.
+- Write skills, hooks, templates and public docs in English: it is the language of the native harness guidance and of the public audience. The Router still talks to the person in their language. Private instance notes may stay in Chinese.
+
+Smaller context is a means, not the goal. Removing text must not remove a behavior. Before a context cut is promoted to `main`:
+
+1. List the behaviors the removed text protected, for example: read new human input before dispatch, inspect evidence before accepting, end the turn instead of polling, use the persistent Worker path rather than the retired one-shot path, keep the rules after compaction.
+2. For each, point to where it is now enforced (code, hook, reference) or run a scenario check comparing the old and new text.
+3. Watch the same behaviors during the real trial. A cut that loses one is a regression even when unit tests pass.
+
+### Behavior check baseline
+
+Scenario checks run the old and new text side by side in small, fresh, read-only Claude subagents: about five scenarios, one run per condition, with a synthetic project and IDs and no real coordinator. Run them on a **weaker model than the one recommended for real use**. The current pairing (owner decision, 2026-11-04) is Haiku 5.5 at max effort for the checks and Sonnet 5.5 high or above for real Router work.
+
+- The scenarios are single-turn and simpler than real sessions. The stronger real-use model is meant to absorb that gap, so the test and the real work sit at comparable difficulty.
+- A weaker model reacts more to ambiguous wording. Rules that are unclear fail here first, which makes the check stricter than running it on the real-use model.
+- It costs less, so the check can be repeated for every model-facing change.
+
+This pairing is a heuristic margin, not a proof. Single-turn scenarios cannot show long-session drift or multi-step failures, so the real trial still has to watch for those. Public docs state the test conditions and limits; they do not market a model.
+
 ## Primary references and what we take from them
 
 - Anthropic's [Building effective agents](https://www.anthropic.com/research/building-effective-agents) distinguishes predefined workflows from model-directed agents and recommends starting simply. We use this as architectural guidance, not as current product/API documentation; the article itself notes that its tooling landscape has changed.

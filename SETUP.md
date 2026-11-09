@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-Use Python 3.11+ and Git on macOS/Linux. Check `python3 --version`; if the OS default is older, substitute an available Python 3.11+ interpreter in the commands below. The installer records the interpreter it actually runs under. This snapshot uses POSIX locks and Unix sockets; native Windows is not validated. Keep the project entry directory, Claude CLI, native Codex backend and framework under one execution host/user. You need your own working access to both harnesses.
+Use Python 3.11+ and Git on macOS/Linux. Check `python3 --version`; if the OS default is older, substitute an available Python 3.11+ interpreter in the commands below. Reinstallation preserves the existing launcher's interpreter. A first installation selects `/usr/bin/python3`; if that path is missing or older than 3.11, add `--python /absolute/path/to/python3` to both preview and apply. Running the installer with another Python does not change an existing launcher automatically. The preview reports both interpreter paths and whether they change. This snapshot uses POSIX locks and Unix sockets; native Windows is not validated. Keep the project entry directory, Claude CLI, native Codex backend and framework under one execution host/user. You need your own working access to both harnesses.
 
 First make the native Codex Desktop/Remote connection work and open the target directory there. The tested backend exposes `~/.codex/app-server-control/app-server-control.sock` (or the corresponding CODEX_HOME path). Check the actual endpoint, not only `codex --version`. A standalone CLI installation or a new generic app-server process does not guarantee the shared control endpoint this adapter expects. Stop at an unavailable endpoint rather than starting a second runtime or falling back to one-shot exec.
 
@@ -30,6 +30,8 @@ ai-work doctor
 ```
 
 Check the connected native backend, tier/model resolution and `daemon_current_matches`. The coordinator starts on demand; no model task is sent by doctor. If upgrading an already running coordinator, let active work finish and run the suggested `ai-work daemon --restart --when-idle --timeout 300`; do not force-stop an unknown or ephemeral turn.
+
+Doctor also reports `sandbox_exemptions_missing`. Missing or unreadable settings report unknown rather than failing the entire diagnostic; review any suggested additions before changing your own configuration.
 
 ## Sandbox and permissions
 

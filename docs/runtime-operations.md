@@ -1,5 +1,7 @@
 # Runtime 操作
 
+0.4.0 adds [Router–Worker interaction APIs](worker-interaction.md): status, public history and automatic unread receipts. Confirm the installed/daemon release with doctor before using new commands; source updates do not upgrade a 0.3.x runtime.
+
 入口 `ai-work` 使用 Python 3.11+ 标准库，无额外模型 API key；接入当前用户已运行的 Codex 原生 Unix control socket。协调进程在首次操作时启动，不另起模型执行器、不监听公网。
 
 ## 调用
@@ -26,6 +28,8 @@ Claude 的 SessionStart hook 提供 `CCW_ROUTER_ID` / `CCW_ROUTER_NAME`；CLI �
 
 任务有独立 QUEUED / DISPATCHING / RUNNING / READY、BLOCKED / FAILED / INCONCLUSIVE / CANCELLED，以及 ACCEPTED / REJECTED。断连接或不确定派发不重放副作用，按真实 thread/turn 和结果恢复。超时标明需要检查，不误杀人的后一个回合。BLOCKED/INCONCLUSIVE 不代表原生 turn 已停止：仍活跃时继续占用写入位置并阻止空闲重启，直到完成或显式取消；晚到结果保存在原任务中，不自动改变验收状态。
 
+0.4.2新增 FAILED 的一次确认：所属 Router 执行 `review TASK --verdict reject --note TEXT`（note 非空）后进入终态 **DISMISSED**，从 inbox、上下文 Pending review 和完成唤回中移除。原 result/error 保留，review 事件记录原 FAILED 状态和 note；可用 result 继续查证。FAILED 不可 accept，DISMISSED 不可再次验收；READY 的 accept/reject 语义不变。确认不重试任务、不打断原生 turn，也不自动清理失败工作树；重试需另行 sync/send。仅增加状态值，不改 schema 号。
+
 Claude 的 PostToolUse/Stop asyncRewake hook 等待所属任务，结果需要处理时按原生协议退出 2 提醒 Router；没有任务时立即退出。暂停/人工控制时不自动唤回继续派活。一次提醒不会循环烧模型；未验收结果持续留在 inbox，恢复或下一次用户输入会再次显示。
 
 协调状态在 `~/.local/state/claude-codex-workflow/`（0700，数据库/日志0600）。native chat 留在 Codex 存储；temp 不承诺跨协调进程恢复完整上下文。运行状态损坏要保留诊断，不当空库重建。实际已验证与尚待用户试点的边界以部署回执为准。
@@ -36,11 +40,15 @@ Claude 的 PostToolUse/Stop asyncRewake hook 等待所属任务，结果需要�
 
 从本仓库源码 checkout 运行 `PYTHONPATH=src python3 -m claude_codex_workflow.cli install` 预览，追加 `--apply` 安装当前用户。Linux Router 端用 `--role both`；仅本地 Codex 维护端用 `--role worker`。安装器固定内容版本，合并自己的入口/hooks、保留 provider/隐私设置、备份并使用既有 agents-sync 源链。`git pull` 不自动升级安装版。
 
+0.4.2重装时保留已有本包启动器中的绝对 Python 路径，首次安装默认 `/usr/bin/python3`。可用 `install --python /absolute/python3` 明确选择或更换解释器；不会再因运行安装器的 conda/venv 而自动切换。预览/回执显示 `previous_launcher_interpreter`、`launcher_interpreter`、`launcher_interpreter_source` 和 `launcher_interpreter_changed`，应用前核准。所选解释器须可执行并确认为 Python3.11+；系统 Python 太旧或现有启动器无法解析时明确拒绝并提示 --python，不猜测替代环境。现有解释器已切到 conda 的实例仍会保留它，恢复系统路径需后续明确选择；安装器不会在未应用时修写真实启动器。
+
 已运行的 daemon 不会自动加载新 release。安装回执的 `daemon_restart_needed` 和 `recommended_daemon_command` 会提示是否需要 `ai-work daemon --restart --when-idle --timeout 300`；随后用 `doctor` 核对运行 release 与 `current`，同版本号的不同内容也会被识别。尚不支持原子空闲重启的旧 daemon 会得到明确拒绝，不退回先查询再直接 stop；首次升级需 Router 协调所有使用者安排受控空窗。
 
 本机 Codex 0.166.0 的隔离实验显示：ephemeral 在重连后虽可读取活跃摘要，但不能 resume、读取 turn 历史或重新接收完成结果，因此本实现仍保留 temp 的保守恢复策略，安全重启必须等待其排空。证据见[验证范围](runtime-validation.md#ephemeral-重连调查)。
 
 短入口正文以 `rules/entries/` 为单一源；角色技能在 `skills/`，详尽指导在 `docs/`，程序只做适配与校验。参考文件在安装包中由同源文档生成并修正链接，不手工维护两份内容。
+
+0.4.2会在应用前拒绝本包不成对、顺序颠倒或嵌套的 begin/end 标记，不猜测孤立标记附近哪些文字可删。先备份并按获授权范围修复源文件，再预览安装；由 agents-sync 管理的 Codex 指令仍只改源后生成。其他工具的标记不由本包修复。
 
 全局表示当前主机/当前用户的所有项目，不表示其他机器或其他 Linux 用户。技能只在相关任务加载。安装后先保存工作，再正常退出唯一的 Claude 进程，`claude --resume SESSION_ID` 恢复最稳妥；不要在两个 tmux 同时恢复同一 Claude 会话。部分技能/hooks可热加载，但旧上下文不因此自动清除旧规则。
 

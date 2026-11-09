@@ -9,7 +9,7 @@ import time
 import uuid
 from pathlib import Path
 
-TERMINAL = {"READY", "BLOCKED", "FAILED", "CANCELLED", "INCONCLUSIVE", "ACCEPTED", "REJECTED"}
+TERMINAL = {"READY", "BLOCKED", "FAILED", "CANCELLED", "INCONCLUSIVE", "ACCEPTED", "REJECTED", "DISMISSED"}
 
 
 class Store:
@@ -77,6 +77,8 @@ class Store:
             for column in ("run_seconds", "queue_deadline", "started"):
                 if column not in columns:
                     self.db.execute("ALTER TABLE tasks ADD COLUMN " + column + " REAL")
+            if "input_digest" not in columns:
+                self.db.execute("ALTER TABLE tasks ADD COLUMN input_digest TEXT")
             self.db.execute("UPDATE tasks SET run_seconds=MAX(60,deadline-created) WHERE run_seconds IS NULL")
             self.db.execute("UPDATE tasks SET queue_deadline=deadline WHERE queue_deadline IS NULL")
             self.db.execute("UPDATE tasks SET started=updated,deadline=updated+run_seconds WHERE state='RUNNING' AND started IS NULL")
@@ -87,6 +89,17 @@ class Store:
                 id TEXT PRIMARY KEY,router TEXT NOT NULL,project_root TEXT NOT NULL,
                 repo TEXT NOT NULL,path TEXT NOT NULL,branch TEXT NOT NULL,base TEXT NOT NULL,
                 state TEXT NOT NULL,worker TEXT,created REAL NOT NULL);
+            CREATE TABLE IF NOT EXISTS interaction_reads (
+                router TEXT NOT NULL,thread TEXT NOT NULL,item TEXT NOT NULL,
+                fingerprint TEXT NOT NULL,total INTEGER NOT NULL,read_chars INTEGER NOT NULL,
+                PRIMARY KEY(router,thread,item));
+            CREATE TABLE IF NOT EXISTS interaction_heads (
+                router TEXT NOT NULL,thread TEXT NOT NULL,checked REAL NOT NULL,
+                event_seq INTEGER NOT NULL,complete INTEGER NOT NULL,anchor TEXT,
+                PRIMARY KEY(router,thread));
+            CREATE TABLE IF NOT EXISTS interaction_tokens (
+                id TEXT PRIMARY KEY,router TEXT NOT NULL,thread TEXT NOT NULL,
+                kind TEXT NOT NULL,payload TEXT NOT NULL,created REAL NOT NULL);
             """)
 
     def close(self):
@@ -151,6 +164,8 @@ class Store:
             project = self.one("SELECT project_root FROM worker_projects WHERE worker=?", (row["id"],))
             row["project_root"] = project["project_root"] if project else row["cwd"]
             row["needs_repair"] = row["kind"] == "worker" and row["origin"] == "worker" and str(Path(row["cwd"]).resolve()) != row["project_root"]
+            from .conversations import read_state
+            row["unread"] = read_state(self, router, row["id"])
         return rows if limit is None else rows[:limit]
 
     def event(self, kind, worker=None, task=None, payload=None, key=None):
@@ -252,9 +267,17 @@ class Store:
         task = self.task(task_id)
         if task["router"] != router:
             raise ValueError("Only the assigned Router may record acceptance")
-        if task["state"] not in {"READY", "REJECTED", "ACCEPTED"}:
+        if task["state"] == "FAILED":
+            if accepted:
+                raise ValueError("A FAILED task can only be acknowledged with verdict reject")
+            if not isinstance(note, str) or not note.strip():
+                raise ValueError("Acknowledging a FAILED task requires a nonempty note")
+            state = "DISMISSED"
+        elif task["state"] not in {"READY", "REJECTED", "ACCEPTED"}:
             raise ValueError("Only a completed READY task can be accepted/rejected")
-        state = "ACCEPTED" if accepted else "REJECTED"
+        else:
+            state = "ACCEPTED" if accepted else "REJECTED"
         self.execute("UPDATE tasks SET state=?,updated=? WHERE id=?", (state, time.time(), task_id))
-        self.event("review", worker=task["worker"], task=task_id, payload={"state": state, "note": note})
+        self.event("review", worker=task["worker"], task=task_id,
+                   payload={"state": state, "note": note, **({"previous_state": "FAILED"} if state == "DISMISSED" else {})})
         return self.task(task_id)

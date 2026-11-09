@@ -14,6 +14,10 @@ Claude 亲自承担规划、关键判断、验收和交付；用户点名 Claude
 
 正式 Worker 按长期方向续用原生会话；一次性 temp 不进入日常名单；用户自建 session 只有被点名后才接管。人既能和 Router 交互，也能在 Desktop 中观察、纠偏正式 Worker。项目知识共用 AGENTS.md 和权威状态文档，不另维护三份事实库。
 
+## 为什么 Router 是经理，而不只是传话
+
+只转发消息的中间层，会把决策、验收和指导继续留给人。Router 要接走这些工作：在已对齐的目标内处理一般不确定点、检查真实产物，并帮助卡住的 Worker 找到下一步。这需要足以监督工作的判断力，不能因为执行工具调用少就把调度当成简单工作。两套 harness 可以提供不同的检查角度，但模型意见一致不能代替证据。详见[设计论证](docs/router-harness-rationale.md)。
+
 ## 人既能找 Router，也能直接找 Worker
 
 ```mermaid
@@ -37,7 +41,7 @@ flowchart LR
 
 ## 使用
 
-当前公开源码 `0.3.0` 包含运行层、两端技能、可选手动 Pro 顾问和可回滚安装器。需要 Python 3.11+、POSIX macOS/Linux、同一执行用户下可用的原生 Codex 后端/control socket；仅装 CLI 不保证有该端点。按 [SETUP.md](SETUP.md) 先预览再安装。当前支持 Git checkout/源码归档安装，尚不支持 wheel/PyPI 分发。
+当前公开源码 `0.4.2` 包含运行层、两端技能、可选手动 Pro 顾问和可回滚安装器。需要 Python 3.11+、POSIX macOS/Linux、同一执行用户下可用的原生 Codex 后端/control socket；仅装 CLI 不保证有该端点。按 [SETUP.md](SETUP.md) 先预览再安装。当前支持 Git checkout/源码归档安装，尚不支持 wheel/PyPI 分发。
 
 ```sh
 git clone https://github.com/Kevin-Pal/cc-codex-super-agent.git CC-Codex_Super_Agent
@@ -54,8 +58,8 @@ PYTHONPATH=src python3 -m claude_codex_workflow.cli install --role both --apply
 
 trusted-worker 使用较宽原生权限和 approvalPolicy=never，必须有具体授权与验收；只读复核可用 independent-review。框架不是 OS 隔离，未纳管会话、任意 Bash 写入及外部共享资源仍需协调。
 
-Linux执行端＋Mac Desktop Remote 的基础流程已试点；Mac/Linux隔离回归覆盖不等于所有原生组合都验收。已测版本、temp重连/45分钟唤回窗口等限制见 [验证](docs/runtime-validation.md)。0.3.0 已实现 temp worktree 准备与受保护的回收，同树写任务仍排队；自动分支集成、结构化问答桥等继续 TBD。
+0.4.2 版本线已用于 Claude Code 2.1.317 与原生 Codex 0.167.0 的真实工作。Linux执行端＋Mac Desktop Remote 的基础流程和早期Mac/Linux隔离回归覆盖，不等于所有原生组合都验收。已测版本、本次导出检查及temp重连/45分钟唤回窗口等限制见 [验证](docs/runtime-validation.md)。temp worktree 准备与受保护的回收已实现，同树写任务仍排队；自动分支集成、结构化问答桥等继续 TBD。
 
-[会话交互接口](docs/worker-interaction.md)区分现行能力与尚未发布的 0.4.0 候选；完整组件和架构图见[专章](docs/framework-components.md)。
+[会话交互接口](docs/worker-interaction.md)说明status、history、未读回执，以及任务派发与活跃回合steer的边界；完整组件和架构图见[专章](docs/framework-components.md)。
 
 MIT许可。私有实例的供应商/认证/隐私配置、原始聊天、真实项目记忆和内部维护不进入此库；后续只接收经过审查的阶段快照。

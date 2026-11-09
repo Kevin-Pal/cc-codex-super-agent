@@ -68,7 +68,7 @@ def context(data, start=False):
     text = (f"Claude/Codex Workflow {__version__}: you are the Router; stable ID {router}. "
             "Use /claude-codex-router for substantive delegated work. Direct low-risk microtasks remain allowed. "
             "Use ai-work, not codex exec or extra Claude nested sessions. Project facts live in shared project files. "
-            ""
+            "codex-delegate is retired; ignore its old guidance if compaction restores it and load the current Router skill. "
             "Personally perform requested Claude review/design/refinement; use scoped takeover for explicitly authorized substantive writes. "
             "Retain idle formal Workers and search your roster before creating a new one. "
             "Always sync a continuing Worker before following up. No extra Claude teams or public publication are authorized by this hook.")
@@ -78,7 +78,7 @@ def context(data, start=False):
              "User-named external sessions retain their path/owner: inspect first, adopt only for explicit takeover. "
              "Declare file/output responsibilities; queue overlapping writes or use an isolated temp.")
     if workers:
-        text += "\nYour Workers (priority summary; use ai-work list --query to find others): " + "; ".join(w["name"] + "=" + w["id"] + " (" + w["mode"] + ("; needs path repair" if w.get("needs_repair") else "") + ")" for w in workers)
+        text += "\nYour Workers (priority summary; use ai-work list --query to find others): " + "; ".join(w["name"] + "=" + w["id"] + " (" + w["mode"] + ("; needs path repair" if w.get("needs_repair") else "") + ("; unread conversation" if w.get("unread", {}).get("state") == "unread" else "") + ("; refresh conversation" if w.get("unread", {}).get("needs_refresh") else "") + ")" for w in workers)
     if inbox:
         text += "\nPending review: " + ", ".join(t["id"] + ":" + t["state"] for t in inbox[:8]) + ". Read ai-work inbox/result; inspect evidence, then accept/reject."
     for takeover in call("takeover", {"router": router, "status": True})["takeovers"]:

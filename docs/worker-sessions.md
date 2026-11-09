@@ -1,5 +1,7 @@
 # 三类会话、持续 Worker 与人工交流
 
+Since 0.4.0, [Router–Worker interaction API](worker-interaction.md) provides status, public history and unread receipts; its compatibility notes explain the boundary with older runtimes.
+
 > 0.3.0: formal Workers now stay at their Router project entry; only temps may request managed worktree isolation. Shared knowledge, explicit external control, same-ID legacy repair and checked cleanup are specified in [project paths](project-paths.md). Earlier observations/proposals below retain their historical scope; the new contract supersedes conflicting cwd/worktree suggestions.
 
 状态：本页是协作协议；0.2.0 已实现主要管理能力，实际验证与尚待验收的边界见 [验证范围](runtime-validation.md)。真实用户旧会话未被批量接管或改写；试点只使用专用会话。

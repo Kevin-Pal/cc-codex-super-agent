@@ -1,9 +1,46 @@
-# Model routing and available usage
+# 执行路径和模型分档
 
-Worker task profiles are easy, hard and xhard; the runtime resolves supported model/effort choices against the native catalog or an operator-supplied codex-tier helper. The helper is optional and not shipped as an account-specific configuration. Use doctor to inspect the actual mapping. No model name or plan entitlement is permanently guaranteed.
+状态：设计策略，尚未应用到现有客户端配置。分档反映本项目的使用方向，不是跨任务通用性能排名或套餐价格承诺。
 
-Use simple profiles for independent batches, the usual capable profile for daily implementation and a stronger profile for genuinely difficult bottlenecks. Persistent/temporary lifecycle is independent of model tier. The person chooses the Claude Router model and effort in the native interface; this framework does not switch providers or account settings.
+## 先选择执行路径
 
-A capable Router must understand intent, track constraints, guide repairs and independently accept evidence. When available usage differs between harnesses, the work split can use that asymmetry without making promises about prices or quotas. If one side is temporarily unavailable, the other may continue within authorization and reconcile later; automatic quota detection/switching is not implemented.
+| 路径 | 适用情形 | 要求 |
+| --- | --- | --- |
+| Router 本职 | 理解、讨论、设计、关键阅读、最终表达 | Claude 直接做 |
+| 用户指定 Claude | 点名 Claude 亲自优化、美化、独立交叉核验或实现 | 尊重指定；只读直接做，实质写入用现有 takeover，见 [操作边界](claude-direct-work.md) |
+| router-direct 微任务 | 意图/范围清楚、低风险、可逆、能立即核验，委派成本明显更大 | 简短记录理由和结果，不建完整工作包/独立审查会话 |
+| 持续 Worker | 实质调查、实现、调试、实验或需多轮推进 | 优先续用该工作线的 thread，默认 hard |
+| 批量 Worker | 可拆分的独立、规格清楚的简单项 | easy；按资源预算并发，各有清楚的任务/输出边界 |
+| 独立审核 | 高风险结果、关键口径、对抗验证 | 独立 reviewer，默认 hard，必要时 xhard |
 
-Check current official product documentation for access, pricing, limits and account terms. This repository includes no personal account experience as a guarantee of availability, anonymity or subscription safety. See [harness rationale](router-harness-rationale.md) and [quota continuity](quota-continuity.md).
+微任务不按代码行数或一个固定时间门槛判定。小改动也可能高风险；常规任务需要探索、反复试错或跨模块判断时，及时转 Worker。用户明确指定 Claude 的工作尊重该指令，不受默认分工反向阻挡。不能为了留在短路径而把大任务拆成一串“顺手修一下”。不要求所有委派都经过第二个模型审核；验证强度取决于后果和证据。
+
+## Codex 档位
+
+| 档位 | 家族 | effort | 默认用途 |
+| --- | --- | --- | --- |
+| easy | Luna | max | 批量、多并发、规格清楚的简单工作 |
+| hard | Sol | xhigh | 日常默认 Worker、调查/实现/调试、重要审核 |
+| xhard | Astra | 由实例现有配置给出 | 极难任务、重大判断、hard 遇到根因性瓶颈 |
+
+实例现有 xhard 若为 xhigh，继续保持；本次没有要求改为 max。用户点名的档位优先。权限、网络、依赖或规格错误不靠升模型解决。批量项若复杂度上升应送 hard；hard 的结果若已有充分验收证据，不自动再加 xhard。
+
+每次新建 Worker 或空闲回合准备时，从既有分档映射和可用模型目录解析该家族的最新可用版本。记录所用 model/effort 与映射版本，避免写死 `gpt-N`。同一家族版本变化在回合边界通过兼容检查后应用，保留 thread ID 并记录切换；活动回合不换模型。无法确认新版本兼容时保留已验证版本并报告，不悄悄跨家族替代。
+
+执行档与审核档分开选择；切模型不会自动得到独立审核。需要独立审核时使用另一条 reviewer thread。
+
+### 按任务周期定档（2026-11-09 设计方向，尚未实现）
+
+作者观察：三档把思考强度固定下来，部分任务有过度思考、耗时偏长的倾向，但效果不错。让 Router 每轮细调模型和 effort，判断不一定准，还要额外花 Router token。所以暂不增加档位，也不做自动调档，改为：
+
+- **在任务周期开头定一次档，周期内保持不变。** 一个任务从第一次派发到验收算一个周期。返工和补充要求沿用同一档，避免频繁切换破坏缓存命中。下一个任务开始时再在 easy/hard/xhard 中选。
+- **人也可以调档。** 人能在 Desktop 里直接介入同一个 Worker，也就能改它的模型和强度。人的选择应优先于 Router 的默认档。
+
+现状（0.4.2）：`ai-work send --tier` 只对这一次发送生效，后续不带 `--tier` 的发送会回到 Worker 登记的档。另外，每次自动派发都会带上档位对应的 model/effort，所以人在 Desktop 里改过的设置会被下一次派发覆盖。这与“人的决定优先”不一致，记为待修复项。
+
+
+## Claude 模型
+
+Router 模型和 effort 由用户在 Claude Code `/model` 中选择。框架不替用户建立或切换 Claude 分档，不自动降到小模型承担 Router。多任务跟踪、边界决策和反馈验收需要足够的判断能力；不能仅因 Router 少做工程执行就默认选择最小模型。
+
+匿名、注明日期的作者使用偏好可作为设计经验记录，见 [Router harness 与模型选择依据](router-harness-rationale.md)。具体账户、配置与私有记录留在实例侧；型号/effort 示例不是通用能力排名或强制最低要求。

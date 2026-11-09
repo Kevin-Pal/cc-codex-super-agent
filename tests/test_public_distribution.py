@@ -42,7 +42,10 @@ class PublicDistributionTests(unittest.TestCase):
             worker.write_text(worker_text)
             output.write_text('Original generated output.\n')
             (home / '.local/bin/agents-sync').write_text('owned external generator')
+            run = subprocess.run
             def generate(*args, **kwargs):
+                if args[0] != [str(home / '.local/bin/agents-sync')]:
+                    return run(*args, **kwargs)
                 output.write_text(shared.read_text() + worker.read_text())
                 return subprocess.CompletedProcess(args[0], 0)
             with patch('claude_codex_workflow.install.subprocess.run', side_effect=generate):

@@ -42,7 +42,12 @@ class FakeNative:
         if method in ["thread/read", "thread/resume"]:
             return {"thread": thread}
         if method == "thread/turns/list":
-            return {"data": list(reversed(thread["turns"]))}
+            # Honor the page limit like the native backend; sync relies on a 20-turn window.
+            return {"data": list(reversed(thread["turns"]))[:params.get("limit") or None]}
+        if method == "turn/steer":
+            turn = next(t for t in thread["turns"] if t["id"] == params["expectedTurnId"])
+            turn.setdefault("items", []).append({"type": "userMessage", "content": params["input"]})
+            return {"turnId": turn["id"]}
         if method == "turn/start":
             if thread["status"]["type"] == "active":
                 raise ValueError("active turn conflict")

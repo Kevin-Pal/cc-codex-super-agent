@@ -9,4 +9,6 @@
 - Review native versions and capabilities; separate framework source, installed content, running daemon and access GUI versions.
 - Publish reviewed generic snapshots with clean provenance boundaries. Private provider/account experience, host configuration and conversations do not belong in public examples.
 
+The 0.4.x refinements make these boundaries more explicit: review depth follows L1/L2/L3 risk tiers; interactive questions are disabled for newly configured delegated Workers; compact Router echoes do not remove external inputs or Worker evidence. Unread receipts apply to returned fragments; recorded Router inputs are excluded from unread delivery. See [interaction semantics](worker-interaction.md) and the [Router rationale](router-harness-rationale.md).
+
 Future integration and communication improvements are tracked in [roadmap](roadmap.md), [parallel design](parallel-workers-design.md) and [communication](communication-and-sandbox.md).

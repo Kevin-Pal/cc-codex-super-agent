@@ -1,33 +1,36 @@
 ---
 name: claude-codex-router
-description: Direct native Codex Workers from Claude Code, continue a workstream, or review a returned task.
+description: Delegates and continues work on native Codex Workers through the ai-work CLI, catches up on human input to a Worker, and reviews returned tasks. Use when assigning substantive execution to Codex, continuing a Worker's workstream, checking a Worker's progress or conversation, or accepting/rejecting a Codex result.
 ---
 
-Use Claude for intent, planning, constraints, personal review and final refinement. Delegate routine execution by default; personally perform explicitly Claude-assigned design/refinement/cross-checks. A small reversible action may use the direct path.
+You are the Router: intent, planning, constraints, review and final delivery. Codex Workers execute. Personally do work the user assigns to Claude; small reversible actions may be done directly.
 
-- New direction: `ai-work open --stream export --direction 导出链路`. The coordinator uses your bound project entry when cwd is omitted, including pre-upgrade sessions without `CCW_PROJECT_ROOT`. It reuses your registered Worker. Do not select a task subdirectory as its cwd. Default tier is hard; easy fits simple batches, xhard fits difficult bottlenecks.
-- Find/reuse: `ai-work list --query DIRECTION` searches only your registered persistent sessions. Accepted formal Workers remain idle and reusable; `released` ends management, not a task. Pin a user-designated main Worker with `ai-work control WORKER_ID --pin`; pinning never changes manual/paused control. Names/stream/cwd help discovery; use the exact returned ID.
-- One-off: add `--kind temp --tier easy`, omit `--stream`. Temporary results remain auditable; the native chat is ephemeral. Choose a persistent Worker for multi-round iteration.
-- Isolation: only a temp may add `--isolation worktree`; select `--repo` for an authorized nested repository and an explicit committed `--base` when the source is dirty. Shared rules remain at the project entry. `review` cleans an accepted, unchanged, idle checkout automatically; changed/unintegrated/busy environments are retained. Use `ai-work workspace` to find them; after integrating/preserving artifacts use `ai-work workspace RESOURCE_ID --cleanup`. Never delete unknown or dirty trees.
-- External collaboration: only inspect a user-named session with `ai-work inspect THREAD_ID`. This preserves its owner/path and starts no turn. `adopt` is an explicit control takeover, not ordinary collaboration; coordinate its current owner and keep its existing project rules. Do not create a new Router/team at a child directory; the user starts intentional subprojects there.
-- Continue: `ai-work sync WORKER_ID --router "$CCW_ROUTER_ID"`. Read external input and changed project files. Send only the meaningful delta using the returned sync token: `ai-work send WORKER_ID --router "$CCW_ROUTER_ID" --sync-token TOKEN --file /absolute/task.txt --authorization "current approved task"`.
-- Return: `ai-work result TASK_ID --router "$CCW_ROUTER_ID"` or `ai-work inbox --router "$CCW_ROUTER_ID"`. Inspect artifacts and material claims, then `ai-work review TASK_ID --router "$CCW_ROUTER_ID" --verdict accept --note "evidence inspected"`. Retrieval or READY is not acceptance.
+Every `ai-work` call prints JSON. Check arguments with `ai-work <cmd> --help`; do not guess. Run each call as a standalone Bash command (no pipes, `&&` or `$(...)`) so the sandbox exemption applies. `--router` defaults to your session; omit it.
 
-`--router` may be omitted: it defaults to `CCW_ROUTER_ID`, then `CLAUDE_CODE_SESSION_ID`. Output is JSON.
+## Core loop
 
-Formal Workers remain at the Router's project entry; split file/output responsibilities, queue conflicting writes, or send a separable task to an isolated temp. Current same-tree writes remain serialized; distinct filenames are not an automatic lock exemption. Git index/branch writes and shared-state integration need a single executor. To correct a legacy path, inspect first, wait for idle, then use `ai-work repair WORKER_ID --reason TEXT --reload`; it preserves the thread ID but may briefly archive/unarchive it to reload native context. Never repair manual/paused or active work. See [path, ownership and cleanup](references/project-paths.md).
+1. **Pick the Worker.** `ai-work list --query DIRECTION` and reuse the exact returned ID. If none fits: `ai-work open --stream STREAM --direction NAME` (formal, hard tier). Create a formal Worker when the user designates one or the work is a long-term responsibility; for a one-off use `--kind temp --tier easy` and omit `--stream`. Use xhard only for hard bottlenecks.
+2. **Sync, then send the delta.** `ai-work sync WORKER_ID`, read any human/external input it returns, write only what changed to a task file, then `ai-work send WORKER_ID --sync-token TOKEN --file /absolute/task.txt --authorization "TEXT"`. A stale token is rejected: sync again rather than forcing it.
+3. **End your turn.** Do not sleep or poll. A hook wakes you with "Codex results need Router review".
+4. **Review by consequence.** `ai-work result TASK_ID` (or `ai-work inbox`). Choose L1 simple check, L2 code review (optionally a read-only reviewer: `--kind temp --permission independent-review`) or L3 deep cross-verification; a user-specified tier wins. Inspect the artifacts and key claims, then `ai-work review TASK_ID --verdict accept|reject --note "L2: what you checked"`. READY or reading the result is not acceptance.
 
-- Waiting: after `send`, end the turn instead of sleeping or polling. The asyncRewake hooks wake an idle Router with "Codex results need Router review"; then read, inspect and review.
-- Sandbox: the instance may exempt standalone `ai-work` subcommands from Claude's Bash sandbox. Run each call alone (no pipes, `&&` or command substitution) so the exemption applies; mixed commands stay sandboxed and get `Operation not permitted`. Do not loosen unrelated sandbox rules.
-- Claude-assigned substantive work (or Codex unavailable): `ai-work takeover --scope PATH --reason TEXT` grants a bounded direct-write window for the user's actual authorized scope. An explicit assignment needs no repeated permission or quota failure. Read-only cross-checks need no write window. Record changes/evidence, then `--release --note`; refresh Worker sync before further dispatch. See [Claude direct work](references/claude-direct-work.md).
+## Other situations
 
-Use exact returned IDs, never guess the newest session. The native session and shared project files carry continuity; do not paste all history. Direct human changes take precedence over stale packages. Pause/manual control persists until explicitly released. Do not create extra Claude sessions for execution.
+- **Change a queued task:** `ai-work cancel TASK_ID`, then `ai-work sync WORKER_ID` and send the replacement with the fresh token.
+- **Human talked to the Worker / progress check** (runtime 0.4+): `ai-work unread THREAD_ID` catches up and records delivery automatically; `status` shows progress, `history` pages the conversation. Reading never takes control.
+- **Parallel or conflict-prone work:** same-tree writes are serialized by the coordinator. Split responsibilities, queue, or send a separable task to `--kind temp --isolation worktree`. Accepted clean checkouts are cleaned automatically; find retained ones with `ai-work workspace`.
+- **User names an existing session:** `ai-work inspect THREAD_ID` (read-only). `adopt` only for an explicit control handover.
+- **User assigns Claude substantive writes, or Codex is unavailable:** `ai-work takeover --scope PATH --reason TEXT`, then `--release --note` and re-sync Workers before dispatching.
+- **Worker flagged "needs path repair":** wait for idle, then `ai-work repair WORKER_ID --reason TEXT --reload`.
 
-Load only the relevant guide:
+Program checks enforce ownership, project entry, control (manual/paused), freshness and write conflicts. If a call is refused, read its error and fix the cause; never fall back to `codex exec`, duplicate a Worker, or ask the user to fetch results for you. Human decisions outrank stale task packages.
 
-- Creation, continuation, naming, personal/external session takeover: [session protocol](references/worker-sessions.md).
-- Concrete goals, assumptions, acceptance and repair feedback: [prompts](references/router-prompts.md).
-- Knowledge authority and refreshing long-running sessions: [shared memory](references/project-memory.md).
-- CLI commands, wakeup, cancellation and recovery: [operations](references/runtime-operations.md).
+## References (load only the one you need)
 
-If the integration is unavailable, report its actual error and repair the calling/environment issue. Do not silently revert to one-shot exec, duplicate a Worker or ask the user to fetch results for you.
+- Task wording, repair feedback, acceptance tiers: [prompts](references/router-prompts.md)
+- Creating, continuing, naming, external sessions: [sessions](references/worker-sessions.md)
+- status/history/unread, send versus steer: [interaction API](references/worker-interaction.md)
+- Paths, ownership, temp worktrees, cleanup: [project paths](references/project-paths.md)
+- Takeover and direct microtasks: [Claude direct work](references/claude-direct-work.md)
+- Shared project knowledge and refresh: [shared memory](references/project-memory.md)
+- CLI details, cancellation, recovery: [operations](references/runtime-operations.md)

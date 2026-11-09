@@ -12,13 +12,13 @@ OpenAI 的[官方协议文档](https://learn.chatgpt.com/docs/app-server#message
 
 | 核对日期 | 框架运行版 | Claude Code CLI | Codex CLI | 实际连接的原生后端 | 验证范围 |
 | --- | --- | --- | --- | --- | --- |
-| 2026-11-03 | 0.3.0 | 2.1.316 review CLI | 0.166.0 | Same existing native backend; generated schema and real protocol probes | Mac/Linux130 public-snapshot tests (125 shared), clean Git source-archive installation/rollback; real isolated read-only temp/cleanup and same-ID/cwd/policy reload; GUI build not collected |
-| 2026-11-02 | 0.2.3.post1 源码快照 | 基础组合如下一行 | 基础组合如下一行 | 沿用已验证适配，无新增真实模型调用 | Mac/Linux各100项隔离回归，包括公开安装保留性与发布检查；源码归档安装单独验证 |
+| 2026-11-09 | 0.4.2 | 2.1.317 | 0.167.0 | Native backend reports 0.167.0 on Linux | Maintainer-reported routine use, human corrections and recovery after a native upgrade; public synthetic/export checks are recorded separately |
+| 2026-11-03 | 0.3.0 | 2.1.316 review CLI | 0.166.0 | Same existing native backend; generated schema and real protocol probes | Mac/Linux125 isolated tests, real isolated read-only temp and checked cleanup, same-ID/cwd/policy reload probe; GUI build not collected |
 | 2026-11-02 | 0.2.3 | 2.1.316 | 0.166.0 | initialize 报告 Codex Desktop/0.166.0，Linux | 原生只读连接、最终 daemon/current 一致；既有真实 Router 交互由用户回收；Mac/Linux 各95项隔离假原生端回归 |
 
 此行是已观察组合，不是最低版本要求、完整支持矩阵或对更新版本的保证。CLI 和正在运行的后端分别取证；不能用 PATH 中的 CLI 版本推断后台进程版本。访问端 Desktop GUI 的独立应用 build 本次未采集，不由后端 userAgent 或 CLI 版本代填。Mac 的假原生端测试不能替代 Mac 原生端的全流程试点。
 
-此前框架 0.2.0–0.2.2 的功能证据保留在 [设计决策](design-decisions.md) 和实例记录中；没有当时独立采集的 Claude/GUI 版本就写未记录，不拿今天的版本倒填。公开快照0.2.3.post1基于上述运行实现，另包含发布边界/安装保留性检查；不把源码导出等同于又跑过一轮真实模型或原生GUI联调。
+此前框架 0.2.0–0.2.2 的功能证据保留在 [运行验证](runtime-validation.md) 和实例记录中；没有当时独立采集的 Claude/GUI 版本就写未记录，不拿今天的版本倒填。本公开快照的独立检查另见运行验证，不把早期观察推广为所有安装组合的保证。
 
 ## 后续怎么留历史
 

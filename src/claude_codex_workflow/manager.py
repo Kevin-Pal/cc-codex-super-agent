@@ -17,6 +17,11 @@ from .store import Store, TERMINAL
 from . import workspaces
 
 RUNTIME_RELEASE = str(Path(__file__).resolve().parents[2])
+DELEGATED_TOOL_CONFIG = {"tools.experimental_request_user_input.enabled": False}
+DELEGATED_QUESTION_POLICY = (
+    "Do not use interactive user-input tools (request_user_input/request_user_input_async); the Router cannot see them. "
+    "Make conservative nonblocking choices and report assumptions. If blocked, stop and return BLOCKED with concrete questions for the Router."
+)
 
 
 def digest(value):
@@ -54,21 +59,22 @@ def knowledge(cwd):
     return values
 
 
-def messages(turn):
+def messages(turn, sources=None):
     result = []
-    for item in turn.get("items", []):
+    for index, item in enumerate(turn.get("items", [])):
         kind = item.get("type")
         if kind == "agentMessage":
-            result.append({"role": "agent", "text": item.get("text", "")})
+            result.append({"role": "agent", "text": item.get("text", ""), **({"source": "worker"} if sources is not None else {})})
         elif kind == "userMessage":
             content = item.get("content", [])
-            result.append({"role": "input", "text": "\n".join(x.get("text", "") for x in content if x.get("type") == "text")})
+            result.append({"role": "input", "text": "\n".join(x.get("text", "") for x in content if x.get("type") == "text"),
+                           **({"source": sources[index]} if sources is not None else {})})
     return result
 
 
 def native_policy(permission, kind):
     params = {"approvalPolicy": "never", "sandbox": "read-only" if permission == "independent-review" else "danger-full-access",
-              "config": {}, "developerInstructions": "You are a Codex Worker coordinated by Claude Code. Follow the current delegated task and authentic direct human instructions. Keep shared project knowledge in project files. Do not spawn agents or publish/delete existing data/change production unless the task authorizes it. A broad sandbox is a capability, not authorization. Return observed evidence and unresolved issues; the Router owns acceptance."}
+              "config": dict(DELEGATED_TOOL_CONFIG), "developerInstructions": "You are a Codex Worker coordinated by Claude Code. Follow the current delegated task and authentic direct human instructions. Keep shared project knowledge in project files. Do not spawn agents or publish/delete existing data/change production unless the task authorizes it. A broad sandbox is a capability, not authorization. Return observed evidence and unresolved issues; the Router owns acceptance. " + DELEGATED_QUESTION_POLICY}
     if permission == "independent-review" or kind == "temp":
         params["config"].update({"memories.use_memories": False, "memories.generate_memories": False})
     return params
@@ -223,6 +229,21 @@ class Manager:
                 "status": native.get("status"), "registration": prior,
                 "control_changed": False, "requesting_router": router}
 
+    def history(self, thread_id, router, turns=5, max_chars=16000, cursor=None, details=False):
+        from .conversations import Conversations
+        return Conversations(self).read(thread_id, router, turns, max_chars, cursor, details=details)
+
+    def unread(self, thread_id, router, turns=5, max_chars=16000, cursor=None, ack=None):
+        from .conversations import Conversations
+        if ack and cursor:
+            raise ValueError("Acknowledge a receipt separately from reading another page")
+        reader = Conversations(self)
+        return reader.acknowledge(thread_id, router, ack) if ack else reader.catch_up(thread_id, router, turns, max_chars, cursor)
+
+    def status(self, thread_id, router, details=False):
+        from .conversations import Conversations
+        return Conversations(self).status(thread_id, router, details)
+
     def repair(self, worker_id, router, reason, reload=False):
         worker = self.owned(worker_id, router)
         if worker["kind"] != "worker" or worker["origin"] != "worker":
@@ -345,13 +366,15 @@ class Manager:
 
     def review(self, task_id, router, accepted, note):
         task = self.store.decide(task_id, router, accepted, note)
+        result = {key: task[key] for key in ("id", "worker", "state")}
+        result.update(verdict="accept" if accepted else "reject", note=note)
         resource = self.project(self.store.worker(task["worker"]))["workspace"]
         if accepted and resource:
             try:
-                task["workspace_cleanup"] = self.workspace(router, resource, cleanup=True)
+                result["workspace_cleanup"] = self.workspace(router, resource, cleanup=True)
             except (ValueError, subprocess.SubprocessError, OSError, RpcError) as error:
-                task["workspace_retained"] = str(error)[:1000]
-        return task
+                result["workspace_retained"] = str(error)[:1000]
+        return result
 
     def worker_overlap(self, left, right):
         if not write_overlap(left["cwd"], right["cwd"]):
@@ -561,7 +584,9 @@ class Manager:
         worker = self.owned(worker_id, router)
         native = self.client.request("thread/read", {"threadId": worker_id})["thread"]
         turns = self.turns(worker)
-        own = {r["turn"] for r in self.store.rows("SELECT turn FROM tasks WHERE worker=? AND turn IS NOT NULL", (worker_id,))}
+        from .conversations import ROUTER_INPUT_SOURCES, input_sources, managed_inputs, router_preview
+        managed = managed_inputs(self.store, worker_id)
+        own = set(managed)
         external = [{"id": t["id"], "status": t.get("status"), "messages": messages(t)} for t in turns if t["id"] not in own]
         project = self.project(worker)
         files = knowledge(project["project_root"])
@@ -574,6 +599,24 @@ class Manager:
         # must invalidate it too, rather than only recording the initial grant.
         microtasks = [lease for lease in self.live_leases() if write_overlap(worker["cwd"], lease["path"])]
         baseline = {"external": external, "knowledge": files, "router_direct_work": [e["seq"] for e in direct_work]}
+        corrections = []
+        for turn in turns:
+            record = managed.get(turn["id"])
+            # Pre-0.4 tasks have no recorded input. Treating their turns as
+            # changed would make every long-lived Worker's token move whenever
+            # an old turn leaves the 20-turn window, spuriously blocking normal
+            # queued follow-ups after upgrade; keep the 0.3 ownership rule there.
+            if not record or not record["input_digest"]:
+                continue
+            sources = input_sources(turn, record)
+            extra = [digest(item.get("content", [])) for index, item in enumerate(turn.get("items", []))
+                     if item.get("type") == "userMessage" and sources[index] not in {"router_task", "router_steer"}]
+            if extra:
+                corrections.append({"turn_id": turn["id"], "input_digests": extra})
+        if corrections:
+            # A human can steer a Router-started turn. Turn ownership alone
+            # cannot establish that every later native user input is ours.
+            baseline["managed_input_changes"] = corrections
         if microtasks:
             baseline["active_microtasks"] = sorted(microtasks, key=lambda lease: (lease["router"], lease["path"]))
         token = digest(baseline)
@@ -586,11 +629,16 @@ class Manager:
         budget = 64000 if history else 8000
         for turn in selected[:8]:
             output = []
-            for message in messages(turn):
+            for message in messages(turn, input_sources(turn, managed.get(turn["id"]))):
                 length = min(budget, 6000 if history else 2500)
                 if length <= 0:
                     break
-                output.append({**message, "text": message["text"][-length:]})
+                if message["source"] in ROUTER_INPUT_SOURCES:
+                    preview = router_preview(message["text"])
+                    output.append({**message, "text": preview[:length], "total_chars": len(message["text"]),
+                                   "preview": True, "truncated": len(preview) > length or len(message["text"]) > 200})
+                else:
+                    output.append({**message, "text": message["text"][-length:]})
                 budget -= len(output[-1]["text"])
             if not output:
                 break
@@ -673,7 +721,11 @@ class Manager:
                         self.store.finish(task["id"], "INCONCLUSIVE", error="Temporary context may have been lost; inspect side effects before a new attempt")
                     self.reconcile(worker)
                     continue
-                self.client.request("thread/resume", {"threadId": worker["id"], "excludeTurns": True})
+                params = {"threadId": worker["id"], "excludeTurns": True}
+                if worker["origin"] == "worker" and worker["mode"] == "automatic":
+                    # Cold resumes apply this; subscribed loaded threads can ignore config overrides.
+                    params["config"] = dict(DELEGATED_TOOL_CONFIG)
+                self.client.request("thread/resume", params)
                 for task in self.store.rows("SELECT id FROM tasks WHERE worker=? AND state='DISPATCHING'", (worker["id"],)):
                     self.store.finish(task["id"], "INCONCLUSIVE", error="Dispatch acknowledgment lost; inspect native history before retry")
                 self.reconcile(worker)
@@ -779,11 +831,13 @@ class Manager:
                 "\nShared project authority: " + view["project_root"] + ". Execution cwd: " + worker["cwd"] +
                 ". Read current project AGENTS.md (or existing CLAUDE.md when no AGENTS.md exists) and relevant shared state there before acting. Do not replace central facts with a stale checkout copy. Indexed knowledge: " + ", ".join(view["project_knowledge"]) + ". Use available skills only when needed.\n" + task["prompt"] +
                 "\nReturn concrete artifacts, observed checks, unresolved assumptions, shared project changes and any direct human corrections. Do not call Claude again; this task is already delegated.")
+        text += "\n" + DELEGATED_QUESTION_POLICY
         text += "\nWrite only your assigned files/outputs; serialize Git index/branch changes and shared status integration. Managed .claude/cc-codex-super-agent/worktrees belong only to their assigned temp; do not write or recursively modify them from the main checkout."
         if view["_takeover_history"]:
             text += "\nRecent Router direct work (Claude takeover, separate from Codex turns and acceptance):\n" + json.dumps(view["_takeover_history"][-20:], ensure_ascii=False)
         self.dispatching.add(worker["id"])
         try:
+            self.store.execute("UPDATE tasks SET input_digest=? WHERE id=?", (digest(text), task["id"]))
             response = self.client.request("turn/start", {"threadId": worker["id"], "input": [{"type": "text", "text": text}],
                                                          "model": task["model"], "effort": task["effort"], "approvalPolicy": "never"})
             started = time.time()
@@ -901,13 +955,18 @@ class Manager:
         return self.store.task(task_id)
 
     def steer(self, worker_id, router, expected_turn, prompt, authorization):
-        self.owned(worker_id, router)
+        worker = self.owned(worker_id, router)
+        if worker["mode"] in {"paused", "manual"}:
+            raise ValueError("Worker is paused or under human control; return control explicitly before steering")
         if not prompt.strip() or not authorization.strip():
             raise ValueError("Immediate correction needs its concrete instruction and authorization")
         turns = self.turns(self.store.worker(worker_id))
         if expected_turn not in {t["id"] for t in turns if t.get("status") == "inProgress"}:
             raise ValueError("Expected active turn changed; sync instead of steering a different turn")
+        text = "Authorized immediate correction (" + authorization + "): " + prompt
+        # Record before the native call: if the acknowledgment is lost, the
+        # input is still recognized as the Router's rather than a human's.
+        self.store.event("steer", worker=worker_id, payload={"turn_id": expected_turn, "authorization": authorization, "input_digest": digest(text)})
         response = self.client.request("turn/steer", {"threadId": worker_id, "expectedTurnId": expected_turn,
-                                                     "input": [{"type": "text", "text": "Authorized immediate correction (" + authorization + "): " + prompt}]})
-        self.store.event("steer", worker=worker_id, payload={"turn_id": expected_turn, "authorization": authorization})
+                                                     "input": [{"type": "text", "text": text}]})
         return response

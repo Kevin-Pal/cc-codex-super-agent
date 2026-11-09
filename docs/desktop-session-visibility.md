@@ -1,9 +1,5 @@
 # Desktop visibility is separate from Worker lifecycle
 
-## 0.3.0 follow-up
-
-Two legacy formal Workers were repaired at idle through the native same-ID reload path. Both retained their original IDs and returned the central project cwd; the access-side Desktop project/thread API then associated both with the same attached parent Project. This is a current client-API observation, not a screenshot or a promise across every Desktop version. The old research checkout/artifacts were retained. New owned formal Workers cannot be created at a worktree/subdirectory instead of the Router entry.
-
 > 0.3.0: formal Workers now stay at their Router project entry; only temps may request managed worktree isolation. Shared knowledge, explicit external control, same-ID legacy repair and checked cleanup are specified in [project paths](project-paths.md). Earlier observations/proposals below retain their historical scope; the new contract supersedes conflicting cwd/worktree suggestions.
 
 A formal Worker finishing a task should keep its native thread and framework registration. It is not automatically released, archived or deleted. An empty Desktop Project is not evidence that its Workers were removed.
@@ -42,4 +38,4 @@ An earlier read-only check had associated the same linked-worktree sample with t
 3. Use a read-only native summary to distinguish an unloaded, unarchived persisted thread from a temporary thread. Check task results and actual artifacts before considering any retry.
 4. Reuse the original thread. Do not create a replacement, automatically adopt another Router's chat, or edit Codex's internal database to fix grouping. Human intervention still requires normal synchronization and control coordination.
 
-For future formal Workers, prefer a stable project entry when compatible with the task's execution and isolation needs; describe other target paths explicitly. Do not relocate an existing active thread merely to tidy the sidebar. Explicit Project association and separating `project_root` from `execution_cwd` need supported interfaces and further tests; they are not implemented by this documentation update. See [parallel Worker design](parallel-workers-design.md).
+Since 0.3.0, formal Workers use the Router's fixed project entry and temps record their execution checkout separately; see [project paths](project-paths.md). Do not relocate an existing active thread merely to tidy the sidebar. Explicit Desktop Project association remains client-dependent and is not set by the framework.

@@ -16,6 +16,10 @@ Codex performs substantive execution in registered native sessions. Persistent W
 
 This is useful when you have access to both harnesses, through your own eligible subscriptions or other supported setup. It does not supply accounts, change providers or promise particular models, plan allowances or cost savings.
 
+## Why the Router is a manager, not a relay
+
+A relay that only forwards messages leaves the person doing the decisions, review and guidance. The Router is intended to take on those jobs: resolve ordinary uncertainty within the agreed goal, inspect actual artifacts and help a stuck Worker move forward. That requires enough judgment to supervise the work, even when the Router makes fewer execution calls. Using two harnesses can provide another perspective, but agreement between models does not replace evidence. See the [design rationale](docs/router-harness-rationale.md).
+
 ## Talk to the Router or directly to a Worker
 
 ```mermaid
@@ -39,7 +43,7 @@ Incremental synchronization, event-driven wakeups and reusing session context ar
 
 ## Try the source snapshot
 
-Snapshot **0.3.0** includes the runtime, Router/Worker skills, an optional manual Pro-advisor skill, tests and reversible user installation. It targets Python 3.11+ on POSIX macOS/Linux. The native backend/control endpoint must already be available under the execution user; an ordinary CLI installation alone does not guarantee that endpoint.
+Snapshot **0.4.2** includes the runtime, Router/Worker skills, an optional manual Pro-advisor skill, tests and reversible user installation. It targets Python 3.11+ on POSIX macOS/Linux. The native backend/control endpoint must already be available under the execution user; an ordinary CLI installation alone does not guarantee that endpoint.
 
 ```sh
 git clone https://github.com/Kevin-Pal/cc-codex-super-agent.git CC-Codex_Super_Agent
@@ -60,11 +64,11 @@ Trusted Workers deliberately use broad native permissions with approvalPolicy=ne
 
 ## Evidence and limits
 
-The 0.3.0 implementation has been checked with Claude Code 2.1.316 and native Codex 0.166.0: Mac/Linux isolated regressions, a real isolated temp and checked cleanup, and same-ID project-entry reload probes. Public distribution checks, earlier Desktop Remote evidence and remaining limits are recorded in [validation](docs/runtime-validation.md). Do not infer all platform/GUI/model combinations are validated.
+The 0.4.2 line has been used with Claude Code 2.1.317 and native Codex 0.167.0. Earlier Mac/Linux regressions, isolated temp/cleanup and same-ID project-entry probes remain bounded evidence. This export's checks and remaining limits are recorded in [validation](docs/runtime-validation.md). Do not infer all platform/GUI/model combinations are validated.
 
 Managed temp worktree preparation and checked cleanup are implemented. Same-tree writes currently queue. Automatic branch integration, structured question/approval forwarding, configurable concurrency and richer token metrics remain future work. Long-running tasks beyond the current wakeup window may need a later user turn or inbox check. Ephemeral sessions do not promise reconnection recovery.
 
-The [conversation API guide](docs/worker-interaction.md) separates current capabilities from the unshipped 0.4.0 candidate.
+The [conversation API guide](docs/worker-interaction.md) explains status, history, unread receipts and the boundary between task dispatch and active-turn steering.
 
 ## Design and contribution
 

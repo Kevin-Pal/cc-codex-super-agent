@@ -75,13 +75,14 @@ def dispatch(manager, request):
                "adopt": manager.adopt, "control": manager.control, "cancel": manager.cancel,
                "router": manager.register_router, "steer": manager.steer, "takeover": manager.takeover,
                "direct": manager.direct, "inspect": manager.inspect, "repair": manager.repair,
-               "workspace": manager.workspace, "review": manager.review}
+               "workspace": manager.workspace, "review": manager.review,
+               "status": manager.status, "history": manager.history, "unread": manager.unread}
     if operation in methods:
         # Serialize control changes with dispatch, including the window before
         # the native turn ID has been returned. A cancel must not be overwritten
         # by a late RUNNING acknowledgment.
         with manager.lock:
-            if manager.draining and operation not in {"sync", "cancel", "control"}:
+            if manager.draining and operation not in {"sync", "cancel", "control", "status", "history", "unread"}:
                 raise ValueError("Coordinator is stopping for restart; retry after it restarts")
             return methods[operation](**p)
     if operation in {"shutdown", "shutdown_when_idle"}:
@@ -89,7 +90,8 @@ def dispatch(manager, request):
     if operation == "runtime_info":
         return runtime_info(manager)
     if operation == "doctor":
-        return {**runtime_info(manager), "native": manager.client.server_info,
+        from .diagnostics import sandbox_exemptions
+        return {**runtime_info(manager), **sandbox_exemptions(), "native": manager.client.server_info,
                 "native_socket": manager.native_socket, "registry": str(store.root),
                 "tiers": {tier: manager.tier(tier) for tier in ["easy", "hard", "xhard"]}}
     if operation == "list":
@@ -98,9 +100,10 @@ def dispatch(manager, request):
         task = store.task(p["task_id"])
         if task["router"] != p["router"]:
             raise ValueError("Task belongs to a different Router")
-        return task
+        return {key: value for key, value in task.items() if key != "prompt" or p.get("with_prompt", False)}
     if operation == "inbox":
-        return store.rows("SELECT id,worker,state,result,error,updated FROM tasks WHERE router=? AND state IN ('READY','BLOCKED','FAILED','INCONCLUSIVE') ORDER BY updated", (p["router"],))
+        columns = "id,worker,state,result,error,updated" + (",prompt" if p.get("with_prompt", False) else "")
+        return store.rows("SELECT " + columns + " FROM tasks WHERE router=? AND state IN ('READY','BLOCKED','FAILED','INCONCLUSIVE') ORDER BY updated", (p["router"],))
     if operation == "events":
         rows = store.rows("SELECT e.* FROM events e LEFT JOIN workers w ON w.id=e.worker WHERE (w.router=? OR e.kind IN ('takeover_started','takeover_released','router_direct')) AND e.seq>? ORDER BY e.seq", (p["router"], p.get("after", 0)))
         return [row for row in rows if row["worker"] is not None or json.loads(row["payload"]).get("router") == p["router"]][:100]
