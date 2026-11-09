@@ -18,7 +18,14 @@ This is useful when you have access to both harnesses, through your own eligible
 
 ## Why the Router is a manager, not a relay
 
-A relay that only forwards messages leaves the person doing the decisions, review and guidance. The Router is intended to take on those jobs: resolve ordinary uncertainty within the agreed goal, inspect actual artifacts and help a stuck Worker move forward. That requires enough judgment to supervise the work, even when the Router makes fewer execution calls. Using two harnesses can provide another perspective, but agreement between models does not replace evidence. See the [design rationale](docs/router-harness-rationale.md).
+A Router that only forwards messages saves the person nothing. Asking it how each Worker is doing costs about as much effort as checking the Workers yourself. A Router earns its place only when it takes over work the person would otherwise do: making decisions when a Worker is unsure, reviewing results until they are good enough, and guiding a Worker that is stuck. That is a manager's job. A manager has to understand what the person wants and judge at least as well as the Workers it supervises, even though it executes less itself.
+
+So the two roles use two different harnesses:
+
+- **Router: Claude Code.** It suits long-running work, understanding intent and writing detailed work packages.
+- **Workers: Codex.** It suits precise execution that follows instructions closely.
+
+Different harnesses and different model families also give a strong cross-check. Agreement between models still does not replace inspecting the evidence. See the [design rationale](docs/router-harness-rationale.md).
 
 ## Talk to the Router or directly to a Worker
 
