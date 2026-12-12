@@ -29,9 +29,13 @@ Run:
 ai-work doctor
 ```
 
+This release uses three tier families. The default `hard` requires Sol, `easy` requires Luna and `xhard` requires Astra. If you provide a `codex-tier` helper on PATH, its mappings must match those families and the native catalog. See [model routing](docs/model-routing.md).
+
 Check the connected native backend, tier/model resolution and `daemon_current_matches`. The coordinator starts on demand; no model task is sent by doctor. If upgrading an already running coordinator, let active work finish and run the suggested `ai-work daemon --restart --when-idle --timeout 300`; do not force-stop an unknown or ephemeral turn.
 
 Doctor also reports `sandbox_exemptions_missing`. Missing or unreadable settings report unknown rather than failing the entire diagnostic; review any suggested additions before changing your own configuration.
+
+Installation also enables 30 days of local tool counts. Run `ai-work stats` to check the expiry and daily aggregates. Collection stops at expiry unless you renew it. See [operations](docs/runtime-operations.md) for storage and retention.
 
 ## Sandbox and permissions
 

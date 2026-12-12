@@ -48,7 +48,7 @@ flowchart LR
 
 ## 使用
 
-当前公开源码 `0.4.2` 包含运行层、两端技能、可选手动 Pro 顾问和可回滚安装器。需要 Python 3.11+、POSIX macOS/Linux、同一执行用户下可用的原生 Codex 后端/control socket；仅装 CLI 不保证有该端点。按 [SETUP.md](SETUP.md) 先预览再安装。当前支持 Git checkout/源码归档安装，尚不支持 wheel/PyPI 分发。
+当前公开源码 `0.5.14` 包含运行层、两端技能、可选手动 Pro 顾问和可回滚安装器。需要 Python 3.11+、POSIX macOS/Linux、同一执行用户下可用的原生 Codex 后端/control socket；仅装 CLI 不保证有该端点。按 [SETUP.md](SETUP.md) 先预览再安装。当前支持 Git checkout/源码归档安装，尚不支持 wheel/PyPI 分发。
 
 ```sh
 git clone https://github.com/Kevin-Pal/cc-codex-super-agent.git CC-Codex_Super_Agent
@@ -65,7 +65,7 @@ PYTHONPATH=src python3 -m claude_codex_workflow.cli install --role both --apply
 
 trusted-worker 使用较宽原生权限和 approvalPolicy=never，必须有具体授权与验收；只读复核可用 independent-review。框架不是 OS 隔离，未纳管会话、任意 Bash 写入及外部共享资源仍需协调。
 
-0.4.2 版本线已用于 Claude Code 2.1.317 与原生 Codex 0.167.0 的真实工作。Linux执行端＋Mac Desktop Remote 的基础流程和早期Mac/Linux隔离回归覆盖，不等于所有原生组合都验收。已测版本、本次导出检查及temp重连/45分钟唤回窗口等限制见 [验证](docs/runtime-validation.md)。temp worktree 准备与受保护的回收已实现，同树写任务仍排队；自动分支集成、结构化问答桥等继续 TBD。
+0.5.14 修复了超时后结果回收、原生中断恢复和排队期间人工输入识别等问题。测试覆盖和平台限制见[验证记录](docs/runtime-validation.md)。同一 Router 下最多三位正式 Worker 可在同树并行写入，集成时用 `--exclusive`。
 
 [会话交互接口](docs/worker-interaction.md)说明status、history、未读回执，以及任务派发与活跃回合steer的边界；完整组件和架构图见[专章](docs/framework-components.md)。
 

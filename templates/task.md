@@ -29,6 +29,7 @@ project_knowledge: <shared-entry-and-authoritative-state-document>
 ## Goal and non-goals
 
 State the outcome and what this work must not change.
+Make the smallest changes needed for the outcome. Keep unrelated features and refactors outside the package.
 
 Use this full package for the initial assignment or a material scope change. For an existing Worker, prefer [the follow-up template](followup.md). A microtask on the direct path does not require a full package.
 

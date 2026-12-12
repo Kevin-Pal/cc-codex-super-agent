@@ -8,6 +8,8 @@
 6. Source updates do not install themselves. Verify installed/runtime versions separately when an operator chooses to upgrade.
 7. Keep publication/package/tag automation disabled unless explicitly requested. The owner handles visibility for the first snapshot.
 
+For an offline comparison, run `PYTHONPATH=src python3 -m claude_codex_workflow.publication simulate --help`. Keep the actual manifest and summaries outside the repository. Start with an empty differences array and schema 1. Review each difference before recording both fingerprints and a reason. See the [schema](publication-overlay.schema.json) and [synthetic example](publication-overlay.example.json).
+
 Future maintainers may develop generic improvements here; private operator configuration and Claude's internal provider maintenance do not belong in this codebase. Local pre-push checks assist review but do not replace it.
 
 Public releases maintain one stable line: when a new minor line is promoted in the maintained source, prepare the previous line's final tested patch. Security/privacy fixes may be exported earlier. Preparation, push, tag and Release creation remain separate decisions; a prepared local branch grants no publication authority.

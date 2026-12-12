@@ -1,0 +1,12 @@
+{
+  "differences": [
+    {
+      "category": "suspected_missing",
+      "clean": "1b98fbb13ecc8daa255d65915d32cc3eb0c9133618dedc70795e76dd9643e4a4",
+      "local": "fc3e7b538d9f63d266bb8dc11118267611466a0a6160b0cebea835770cf5bf55",
+      "path": "/sandbox/sandbox_exemptions_status",
+      "reason": "Synthetic only: reviewed optional socket exemptions remain instance-owned; the public doctor must still explain missing setup."
+    }
+  ],
+  "schema": 1
+}

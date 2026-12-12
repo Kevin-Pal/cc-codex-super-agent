@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Reviewed instance overlay differences",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "differences"],
+  "properties": {
+    "schema": {"const": 1},
+    "differences": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "clean", "local", "category", "reason"],
+        "properties": {
+          "path": {"type": "string", "pattern": "^/"},
+          "clean": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+          "local": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+          "category": {"enum": ["suspected_missing", "suspected_leakage_or_imposition"]},
+          "reason": {"type": "string", "minLength": 1}
+        }
+      }
+    }
+  }
+}

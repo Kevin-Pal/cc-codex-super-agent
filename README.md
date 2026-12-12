@@ -50,7 +50,7 @@ Incremental synchronization, event-driven wakeups and reusing session context ar
 
 ## Try the source snapshot
 
-Snapshot **0.4.2** includes the runtime, Router/Worker skills, an optional manual Pro-advisor skill, tests and reversible user installation. It targets Python 3.11+ on POSIX macOS/Linux. The native backend/control endpoint must already be available under the execution user; an ordinary CLI installation alone does not guarantee that endpoint.
+Snapshot **0.5.14** includes the runtime, Router/Worker skills, an optional manual Pro-advisor skill, tests and reversible user installation. It targets Python 3.11+ on POSIX macOS/Linux. The native backend/control endpoint must already be available under the execution user; an ordinary CLI installation alone does not guarantee that endpoint.
 
 ```sh
 git clone https://github.com/Kevin-Pal/cc-codex-super-agent.git CC-Codex_Super_Agent
@@ -71,9 +71,9 @@ Trusted Workers deliberately use broad native permissions with approvalPolicy=ne
 
 ## Evidence and limits
 
-The 0.4.2 line has been used with Claude Code 2.1.317 and native Codex 0.167.0. Earlier Mac/Linux regressions, isolated temp/cleanup and same-ID project-entry probes remain bounded evidence. This export's checks and remaining limits are recorded in [validation](docs/runtime-validation.md). Do not infer all platform/GUI/model combinations are validated.
+The 0.5.14 snapshot includes fixes for late results, interrupted turns and queued work. See [validation](docs/runtime-validation.md) for test coverage and platform limits.
 
-Managed temp worktree preparation and checked cleanup are implemented. Same-tree writes currently queue. Automatic branch integration, structured question/approval forwarding, configurable concurrency and richer token metrics remain future work. Long-running tasks beyond the current wakeup window may need a later user turn or inbox check. Ephemeral sessions do not promise reconnection recovery.
+Managed temp worktree preparation and checked cleanup are implemented. Up to three formal Workers under one Router can write in the same tree. Use `--exclusive` for integration. Automatic branch integration, structured question/approval forwarding, configurable concurrency and richer token metrics remain future work. When a watch requests renewal, run `ai-work inbox` once. Ephemeral sessions do not promise reconnection recovery.
 
 The [conversation API guide](docs/worker-interaction.md) explains status, history, unread receipts and the boundary between task dispatch and active-turn steering.
 

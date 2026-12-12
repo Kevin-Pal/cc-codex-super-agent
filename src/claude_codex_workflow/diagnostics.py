@@ -25,8 +25,11 @@ def sandbox_exemptions(home=None):
 
     def covered(base, command):
         for entry in entries:
-            if command == "doctor" and entry == base:
-                return True
+            if command in {"doctor", "stats"}:
+                if entry == base:
+                    return True
+                if command == "stats":
+                    continue  # A prefix exemption would also cover --renew.
             # A plain entry is exact; a literal prefix ending in ' *' covers
             # arbitrary arguments (and its bare command). Do not infer complete
             # coverage from argument-specific or more complex wildcard rules.
@@ -41,7 +44,7 @@ def sandbox_exemptions(home=None):
         for command in sorted(("doctor", *ROUTER_COMMANDS)):
             base = executable + " " + command
             if not covered(base, command):
-                missing.append(base + ("" if command == "doctor" else " *"))
+                missing.append(base + ("" if command in {"doctor", "stats"} else " *"))
     result.update(sandbox_exemptions_status="missing" if missing else "ok", sandbox_exemptions_missing=missing)
     if missing:
         result["sandbox_exemptions_recommendation"] = (

@@ -28,7 +28,9 @@ Since 0.4.0, [Router–Worker interaction API](worker-interaction.md) provides s
 
 ### 正式 Worker 命名与跟踪
 
-完成一项任务并验收后默认闲置保留，不执行 released；新任务先查询自己的登记并复用相关工作线。用户钦点的主要 Worker 可以 pin，不自动清退。优先清单、按需查找与归档/解除管理的区别见 [默认保留策略](session-lifecycle.md#默认保留与按需查找)。
+同一 Router 可在同树并行安排最多三位不同正式 Worker，各有写入与暂存范围。切分支、合并、集成提交、依赖安装、迁移或共享产物重写安排一个 `--exclusive` 任务，或由 Router 单独执行。永久分工和 Git 集成执行者分别安排。
+
+完成一项任务并验收后默认闲置保留；阶段完成、近期不用的正式 Worker 可用 `ai-work control WORKER_ID inactive` 停用，用 `ai-work control WORKER_ID automatic` 恢复。停用自动取消 pin，存在活动任务或 manual/paused 时拒绝；released 仍只用于明确解除管理，恢复走 adopt。新建前用 `ai-work list --query TEXT` 搜索，查询包含 inactive；`ai-work open --stream STREAM --direction NAME` 自动恢复同 stream 的 inactive 并返回 `reactivated: true`，不新建。状态与 Desktop 视图的区别见 [默认保留策略](session-lifecycle.md#默认保留与按需查找)及[两套视角](session-lifecycle.md#人的-desktop-与-router-的两套视角)。
 
 Claude 根据人的要求或已授权任务创建正式 Worker，显示名称采用 `Worker_<Router简称>_<方向名>`，例如 `Worker_数据平台_采集链路`。Router 简称默认取创建时 CC 会话名快照，规范化分隔字符并适度缩短；方向名不每轮改成任务标题，重名才追加短 ID。档位/状态/当前任务放登记层，不堆进标题。SessionStart 从该会话 transcript 的 custom-title 读取名称，缺失时用可读项目别名，也可显式提供；不能猜别的会话。人的后续改名保留。可读归属与稳定定位是目标，具体标题格式是可改进的手段。
 

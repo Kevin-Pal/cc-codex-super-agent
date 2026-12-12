@@ -43,3 +43,11 @@ Skill 是工作流知识，plugin 是安装分发包装，MCP 是工具接口；
 ## 发布验收
 
 两种角色能按两步流程完成安装；重复安装无多份导入。普通小任务不读整份运行手册，续跑/接管/临时任务各能触发正确指引。必需技能缺失或版本不兼容时给明确修复，不静默回到随意调用。卸载仅移除本包拥有的入口和文件，不清空聊天或共享项目知识；受保护 provider/隐私配置保持原语义。
+
+## Hook context cadence
+
+SessionStart injects fixed Router guidance; UserPromptSubmit injects only current Worker markers, owned inactive count, pending review and active takeovers. Both use one coordinator context request, which also idempotently registers missed/older Router sessions. Dynamic snapshots are emitted every time rather than cached as “unchanged”, so a newly pending result or unread/refresh marker cannot be suppressed by an old digest. No model call or transcript scan is added.
+
+The [official SessionStart reference](https://code.claude.com/docs/en/hooks#sessionstart) lists startup, resume, clear and compact; compact covers automatic and manual compaction. Checked on 2026-11-03 with local Claude Code 2.1.317. The installer leaves SessionStart unrestricted by matcher, so compaction receives the fixed guidance again. Tests simulate compact input and inspect temporary-home installation; no live Claude session was compacted or restarted.
+
+The Router skill is an entrypoint. Its [command reference](../skills/claude-codex-router/references/commands.md) owns task-oriented syntax and caveats, while docs retain design/acceptance reasons.

@@ -1,6 +1,6 @@
 # Shared project state
 
-The current public source snapshot is CC–Codex Super Agent 0.4.2, MIT licensed. It contains the final 0.4.x framework, progressively loaded role skills, synthetic tests and reversible source installation. Push, tag and Release publication remain explicit maintainer actions; no publication automation is enabled.
+The current public source snapshot is CC–Codex Super Agent 0.5.14, MIT licensed. It contains the final 0.5.x framework, progressively loaded role skills, synthetic tests and reversible source installation. Push, tag and Release publication remain explicit maintainer actions; no publication automation is enabled.
 
 Claude Code provides the accountable Router; native Codex threads provide continuing Workers. Human intervention, shared project authority and the separation between READY and acceptance remain central. Status/history/unread and FAILED acknowledgement supplement the original 0.3.0 project-entry/worktree behavior.
 

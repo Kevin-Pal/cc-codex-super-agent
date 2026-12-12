@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -26,7 +27,7 @@ class ReloadNative(FakeNative):
         self.resume_params = []
         self.unarchive_calls = []
 
-    def request(self, method, params):
+    def request(self, method, params, timeout=20):
         tid = params.get('threadId')
         if method == 'thread/list':
             return {'data': self.children}
@@ -158,12 +159,12 @@ class AnchorTests(unittest.TestCase):
         self.m._dispatch(self.m.store.task(task['task_id']))
         self.assertEqual(self.m.store.task(task['task_id'])['state'], 'BLOCKED')
 
-    def test_nested_temp_and_formal_can_dispatch_but_two_formal_writers_queue(self):
+    def test_nested_temp_and_two_formal_workers_can_dispatch(self):
         self.repo(); a = self.open(); b = self.open(kind='temp', isolation='worktree'); d = self.open(stream='second')
         ta, tb, td = self.send(a), self.send(b), self.send(d)
         self.assertTrue(self.m._dispatch(self.m.store.task(ta['task_id'])))
         self.assertTrue(self.m._dispatch(self.m.store.task(tb['task_id'])))
-        self.assertFalse(self.m._dispatch(self.m.store.task(td['task_id'])))
+        self.assertTrue(self.m._dispatch(self.m.store.task(td['task_id'])))
 
     def test_cleanup_requires_acceptance_and_preserves_untracked_ignored_and_commits(self):
         self.repo(); a = self.open(kind='temp', isolation='worktree'); resource = a['sync']['workspace']
@@ -200,6 +201,25 @@ class AnchorTests(unittest.TestCase):
         shutil.rmtree(ns); ns.symlink_to(self.root, target_is_directory=True)
         with self.assertRaisesRegex(ValueError, 'symlink'):
             self.open(kind='temp', isolation='worktree')
+
+    def test_review_auto_cleanup_records_disposable_counts_in_result_and_event(self):
+        self.repo()
+        opened = self.open(kind='temp', isolation='worktree')
+        task = self.send(opened)
+        self.m._dispatch(self.m.store.task(task['task_id']))
+        self.complete(opened['worker']['id'])
+        tree = Path(opened['worker']['cwd'])
+        (tree / '__pycache__').mkdir()
+        (tree / '__pycache__/local.pyc').write_bytes(b'cache')
+        for checkout in (self.p, tree):
+            (checkout / 'saved-output').write_bytes(b'preserved')
+        result = self.m.review(task['task_id'], 'r', True, 'verified')['workspace_cleanup']
+        self.assertEqual(result['removed_regenerable'], 1)
+        self.assertEqual(result['removed_integrated_copies'], {'count': 1, 'paths': ['saved-output']})
+        event = self.m.store.one("SELECT payload FROM events WHERE kind='workspace_cleaned'")
+        self.assertEqual(json.loads(event['payload']), result)
+        self.assertFalse(tree.exists())
+        self.assertEqual((self.p / 'saved-output').read_bytes(), b'preserved')
 
     def test_dirty_source_requires_explicit_base_and_no_implicit_copy(self):
         self.repo(); (self.p / 'uncommitted.txt').write_text('not a snapshot')
@@ -295,8 +315,13 @@ class AnchorTests(unittest.TestCase):
 
     def test_cancelled_clean_temp_has_explicit_discard_exit_and_forget_is_checked(self):
         self.repo(); a = self.open(kind='temp', isolation='worktree'); task = self.send(a)
-        self.m.cancel(task['task_id'], 'r')
+        cancelled = self.m.cancel(task['task_id'], 'r')
         row = self.m.workspace('r', a['sync']['workspace'])
+        self.assertEqual(cancelled['state'], 'CANCELLED')
+        retained = cancelled['workspace_retained']
+        self.assertEqual(retained['id'], row['id'])
+        self.assertIn(f"ai-work workspace {row['id']} --discard --reason", retained['command'])
+        self.assertIn('preserve', retained['note'].lower())
         with self.assertRaisesRegex(ValueError, 'reason'):
             self.m.workspace('r', row['id'], discard=True)
         self.assertEqual(self.m.workspace('r', row['id'], discard=True, reason='cancelled before execution')['state'], 'CLEANED')
@@ -305,6 +330,47 @@ class AnchorTests(unittest.TestCase):
             self.m.workspace('r', resource, forget=True, reason='checked')
         git(self.p, 'worktree', 'remove', b['worker']['cwd'])
         self.assertEqual(self.m.workspace('r', resource, forget=True, reason='manual Git removal verified')['state'], 'CLEANED')
+
+    def test_discard_keeps_branch_with_unintegrated_commits(self):
+        self.repo(); opened = self.open(kind='temp', isolation='worktree')
+        task = self.send(opened)
+        self.m.cancel(task['task_id'], 'r')
+        resource = opened['sync']['workspace']
+        row = self.m.workspace('r', resource)
+        tree = Path(row['path'])
+        (tree / 'result.txt').write_text('Retain via the branch')
+        git(tree, 'add', 'result.txt')
+        git(tree, '-c', 'user.name=Synthetic', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'temp result')
+        tip = git(tree, 'rev-parse', 'HEAD')
+        with self.assertRaisesRegex(ValueError, 'Accept'):
+            self.m.workspace('r', resource, cleanup=True)
+        result = self.m.workspace('r', resource, discard=True, reason='Reviewed output and confirmed branch retention')
+        self.assertEqual(result['unmerged_commits'], 1)
+        self.assertEqual(result['branch_retained'], row['branch'])
+        self.assertFalse(tree.exists())
+        self.assertEqual(git(self.p, 'rev-parse', row['branch']), tip)
+
+    def test_discard_still_rejects_dirty_or_in_use_worktree(self):
+        (self.p / '.gitignore').write_text('ignored-output\n')
+        self.repo(); opened = self.open(kind='temp', isolation='worktree')
+        self.m.cancel(self.send(opened)['task_id'], 'r')
+        resource = opened['sync']['workspace']
+        tree = Path(opened['worker']['cwd'])
+        with patch('claude_codex_workflow.workspaces.users_of', return_value=['task-process']):
+            with self.assertRaisesRegex(ValueError, 'processes/open files'):
+                self.m.workspace('r', resource, discard=True, reason='Inspection')
+        for name in ('AGENTS.md', 'untracked-output', 'ignored-output'):
+            with self.subTest(name=name):
+                path = tree / name
+                original = path.read_bytes() if path.exists() else None
+                path.write_text('Unsaved artifact')
+                with self.assertRaisesRegex(ValueError, 'tracked, untracked or ignored'):
+                    self.m.workspace('r', resource, discard=True, reason='Inspection')
+                self.assertEqual(path.read_text(), 'Unsaved artifact')
+                if original is None:
+                    path.unlink()
+                else:
+                    path.write_bytes(original)
 
     def test_repair_restates_readonly_policy_and_recovers_interrupted_archive(self):
         a = self.open(permission='independent-review'); tid = a['worker']['id']
@@ -355,15 +421,164 @@ class AnchorTests(unittest.TestCase):
 
     def test_cancel_snapshot_allows_verified_cleanup_after_ephemeral_unload(self):
         self.repo(); a = self.open(kind='temp', isolation='worktree'); task = self.send(a)
-        self.m._dispatch(self.m.store.task(task['task_id'])); self.m.cancel(task['task_id'], 'r')
+        self.m._dispatch(self.m.store.task(task['task_id']))
+        worker = a['worker']['id']
+        turn = self.m.store.task(task['task_id'])['turn']
         original = self.native.request
-        def unloaded(method, params):
+        interrupt = threading.Event()
+        active_seen = threading.Event()
+        finished = threading.Event()
+        unsubscribed = threading.Event()
+        jobs = [{'processId': 'only-this-thread'}]
+
+        def native(method, params, timeout=20):
+            self.assertEqual(params['threadId'], worker)
+            if method == 'turn/interrupt':
+                interrupt.set()
+                return {}  # Acknowledged. The active turn has not finished yet.
+            if method == 'thread/read' and unsubscribed.is_set():
+                raise RpcError('thread is not loaded')
+            if interrupt.is_set() and not unsubscribed.is_set():
+                self.assertGreater(timeout, 0)
+                self.assertLessEqual(timeout, 10)
+            if method == 'thread/read' and interrupt.is_set() and not finished.is_set():
+                active_seen.set()
+            if method == 'thread/backgroundTerminals/list':
+                self.assertTrue(finished.is_set())
+                return {'data': jobs.copy()}
+            if method == 'thread/backgroundTerminals/clean':
+                jobs.clear()
+                return {}
+            if method == 'thread/unsubscribe':
+                self.assertEqual(self.m.store.one("SELECT value FROM meta WHERE key=?", ('background-clear:' + worker,)), {'value': turn})
+                unsubscribed.set()
+                return {}
+            return original(method, params)
+
+        with patch.object(self.native, 'request', side_effect=native):
+            cancelled = dispatch(self.m, {'operation': 'cancel', 'params': {'task_id': task['task_id'], 'router': 'r'}})
+            self.assertEqual(cancelled['state'], 'CANCELLED')
+            self.assertTrue(interrupt.is_set())
+            self.assertTrue(active_seen.wait(2))
+            self.assertEqual(self.m.store.worker(worker)['active_turn'], turn)
+            self.assertTrue(self.m.lock.acquire(blocking=False))
+            self.m.lock.release()
+            self.assertFalse(unsubscribed.is_set())
+            self.assertIsNone(self.m.store.one("SELECT value FROM meta WHERE key=?", ('background-clear:' + worker,)))
+            finished.set()
+            self.native.complete(worker)
+            self.m.on_event({'method': 'turn/completed', 'params': {'threadId': worker,
+                             'turn': {'id': turn, 'status': 'interrupted'}}})
+            self.assertTrue(unsubscribed.wait(2))
+            result = self.m.workspace('r', a['sync']['workspace'], discard=True, reason='cancelled and verified stopped')
+        self.assertEqual(result['state'], 'CLEANED')
+        self.assertNotIn('native_background_unverified', result)
+
+    def test_cancel_keeps_subscription_when_background_terminals_remain(self):
+        self.repo(); opened = self.open(kind='temp', isolation='worktree'); task = self.send(opened)
+        worker = opened['worker']['id']
+        self.m._dispatch(self.m.store.task(task['task_id']))
+        turn = self.m.store.task(task['task_id'])['turn']
+        original = self.native.request
+        done = threading.Event()
+        operations = []
+
+        def busy(method, params, timeout=20):
+            operations.append(method)
+            if method == 'thread/backgroundTerminals/list':
+                return {'data': [{'processId': 'still-running'}]}
+            if method == 'thread/backgroundTerminals/clean':
+                return {}  # The server acknowledges, but list still shows the job.
+            return original(method, params)
+
+        record = self.m.store.event
+
+        def observe(kind, *args, **kwargs):
+            result = record(kind, *args, **kwargs)
+            if kind == 'cancel_background_unverified':
+                done.set()
+            return result
+
+        with patch.object(self.native, 'request', side_effect=busy), patch.object(self.m.store, 'event', side_effect=observe):
+            cancelled = self.m.cancel(task['task_id'], 'r')
+            self.assertIn('background', cancelled['workspace_retained']['note'].lower())
+            self.assertTrue(done.wait(2))
+            self.m.on_event({'method': 'turn/completed', 'params': {'threadId': worker,
+                             'turn': {'id': turn, 'status': 'interrupted'}}})
+            self.m.reconcile(self.m.store.worker(worker))
+            with self.assertRaisesRegex(ValueError, 'background terminals still exist'):
+                self.m.workspace('r', opened['sync']['workspace'], discard=True, reason='inspect')
+        self.assertIn('thread/backgroundTerminals/clean', operations)
+        self.assertNotIn('thread/unsubscribe', operations)
+        self.assertIsNone(self.m.store.one("SELECT value FROM meta WHERE key=?", ('background-clear:' + worker,)))
+
+    def test_cancel_verification_times_out_without_unsubscribing_active_temp(self):
+        self.repo(); opened = self.open(kind='temp', isolation='worktree'); task = self.send(opened)
+        self.m._dispatch(self.m.store.task(task['task_id']))
+        worker = opened['worker']['id']
+        original = self.native.request
+        recorded = self.m.store.event
+        done = threading.Event()
+        operations = []
+
+        def active(method, params, timeout=20):
+            operations.append(method)
+            return {} if method == 'turn/interrupt' else original(method, params)
+
+        def event(kind, *args, **kwargs):
+            result = recorded(kind, *args, **kwargs)
+            if kind == 'cancel_background_unverified':
+                done.set()
+            return result
+
+        with patch('claude_codex_workflow.manager.TEMP_CANCEL_CHECK_SECONDS', .05), \
+                patch.object(self.native, 'request', side_effect=active), \
+                patch.object(self.m.store, 'event', side_effect=event):
+            self.assertEqual(self.m.cancel(task['task_id'], 'r')['state'], 'CANCELLED')
+            self.assertTrue(done.wait(2))
+        self.assertNotIn('thread/backgroundTerminals/list', operations)
+        self.assertNotIn('thread/unsubscribe', operations)
+        self.assertIsNone(self.m.store.one("SELECT value FROM meta WHERE key=?", ('background-clear:' + worker,)))
+
+    def test_unloaded_temp_can_only_use_unverified_fallback_for_explicit_discard(self):
+        self.repo(); opened = self.open(kind='temp', isolation='worktree'); task = self.send(opened)
+        tid = opened['worker']['id']
+        self.m.store.finish(task['task_id'], 'READY', result='verified output')
+        self.m.store.decide(task['task_id'], 'r', True, 'verified')
+        self.m.store.execute("UPDATE workers SET mode='released' WHERE id=?", (tid,))
+        original = self.native.request
+
+        def unloaded(method, params, timeout=20):
             if method == 'thread/read':
                 raise RpcError('thread is not loaded')
             return original(method, params)
+
+        resource = opened['sync']['workspace']
         with patch.object(self.native, 'request', side_effect=unloaded):
-            result = self.m.workspace('r', a['sync']['workspace'], discard=True, reason='cancelled and verified stopped')
+            with self.assertRaisesRegex(ValueError, 'background state is unknown'):
+                self.m.workspace('r', resource, cleanup=True)
+            with patch('claude_codex_workflow.workspaces.users_of', return_value=['task-process']):
+                with self.assertRaisesRegex(ValueError, 'processes/open files'):
+                    self.m.workspace('r', resource, discard=True, reason='checked')
+            self.assertFalse(self.m.store.one("SELECT 1 FROM events WHERE kind='workspace_cleaned'"))
+            result = self.m.workspace('r', resource, discard=True, reason='checked')
         self.assertEqual(result['state'], 'CLEANED')
+        self.assertIs(result['native_background_unverified'], True)
+        payload = self.m.store.one("SELECT payload FROM events WHERE kind='workspace_cleaned'")['payload']
+        self.assertIs(json.loads(payload)['native_background_unverified'], True)
+
+    def test_loaded_thread_list_error_does_not_allow_unverified_discard(self):
+        self.repo(); opened = self.open(kind='temp', isolation='worktree')
+        original = self.native.request
+
+        def missing_list(method, params, timeout=20):
+            if method == 'thread/backgroundTerminals/list':
+                raise RpcError('thread is not loaded')
+            return original(method, params)
+
+        with patch.object(self.native, 'request', side_effect=missing_list):
+            with self.assertRaisesRegex(ValueError, 'background state is unknown'):
+                self.m.workspace('r', opened['sync']['workspace'], discard=True, reason='checked')
 
     def test_archive_ack_timeout_restores_visibility_and_clears_recovery_marker(self):
         a = self.open(); tid = a['worker']['id']; self.native.threads[tid]['cwd'] = str(self.root)
@@ -396,3 +611,27 @@ class AnchorTests(unittest.TestCase):
         with patch('claude_codex_workflow.manager.time.monotonic', return_value=self.m.last_cleanup + 31):
             self.m._schedule_once()
         self.assertEqual(self.m.workspace('r', a['sync']['workspace'])['state'], 'CLEANED')
+
+    def test_idle_cleanup_records_only_first_and_changed_reason_across_hours(self):
+        self.repo()
+        opened = self.open(kind='temp', isolation='worktree')
+        task = self.send(opened)
+        self.m._dispatch(self.m.store.task(task['task_id']))
+        self.complete(opened['worker']['id'])
+        with patch('claude_codex_workflow.workspaces.users_of', return_value=['live-process']):
+            self.m.review(task['task_id'], 'r', True, 'verified')
+        resource = opened['sync']['workspace']
+        with patch.object(self.m, 'workspace', side_effect=[
+            ValueError('one holder'), ValueError('one holder'),
+            ValueError('different holder'), ValueError('one holder'),
+        ]):
+            for hour in range(4):
+                with patch('claude_codex_workflow.manager.time.monotonic', return_value=self.m.last_cleanup + 31), \
+                        patch('claude_codex_workflow.manager.time.time', return_value=2_000_000_000 + 3600 * hour):
+                    self.m._schedule_once()
+        events = self.m.store.rows("SELECT payload FROM events WHERE kind='workspace_cleanup_deferred' ORDER BY seq")
+        self.assertEqual([json.loads(e['payload']) for e in events], [
+            {'resource': resource, 'reason': reason}
+            for reason in ['one holder', 'different holder', 'one holder']
+        ])
+        self.assertEqual(self.m.workspace('r', resource)['state'], 'IN_USE')

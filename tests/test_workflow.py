@@ -14,6 +14,7 @@ from claude_codex_workflow.install import install, snapshot, uninstall
 from claude_codex_workflow.manager import Manager, worker_name
 from claude_codex_workflow.store import Store
 from claude_codex_workflow.hooks import context, guard, watch
+from claude_codex_workflow.rpc import RpcError
 from claude_codex_workflow.service import dispatch
 
 
@@ -32,7 +33,9 @@ class FakeNative:
             return {"data": [{"id": m, "model": m, "supportedReasoningEfforts": [{"reasoningEffort": e} for e in ["max", "xhigh"]]} for m in ["gpt-6-sol", "gpt-6.1-sol", "gpt-6-luna", "gpt-6-astra"]]}
         if method == "thread/start":
             tid = "thread-" + str(len(self.threads))
-            thread = {"id": tid, "cwd": params["cwd"], "ephemeral": params["ephemeral"], "name": "", "status": {"type": "idle"}, "turns": []}
+            thread = {"id": tid, "cwd": params["cwd"], "ephemeral": params["ephemeral"], "name": "", "status": {"type": "idle"}, "turns": [],
+                      "model": params.get("model", "gpt-6.1-sol"),
+                      "reasoningEffort": params.get("config", {}).get("model_reasoning_effort", "xhigh")}
             self.threads[tid] = thread
             return {"thread": thread}
         thread = self.threads[params["threadId"]]
@@ -51,6 +54,9 @@ class FakeNative:
         if method == "turn/start":
             if thread["status"]["type"] == "active":
                 raise ValueError("active turn conflict")
+            for key, field in [("model", "model"), ("effort", "reasoningEffort")]:
+                if key in params:
+                    thread[field] = params[key]
             turn = {"id": "turn-" + str(len(self.started)), "status": "inProgress", "items": []}
             self.started.append((thread["id"], params))
             thread["turns"].append(turn)
@@ -94,6 +100,73 @@ class WorkflowTests(unittest.TestCase):
         with patch("shutil.which", return_value=None):
             return self.manager.send(opened["worker"]["id"], "router-a", "Implement the approved outcome", "test owner authorization", opened["sync"]["sync_token"], **extra)
 
+    def test_temp_steer_uses_recorded_turn_when_native_list_is_unavailable(self):
+        opened = self.opened(kind="temp")
+        worker = opened["worker"]["id"]
+        task = self.send(opened)["task_id"]
+        self.manager._dispatch(self.manager.store.task(task))
+        turn = self.manager.store.task(task)["turn"]
+        request = self.fake.request
+
+        def ephemeral(method, params):
+            if method == "thread/turns/list":
+                raise RpcError("Ephemeral threads do not have persisted turns")
+            return request(method, params)
+
+        for active_turn, state in ((turn, "BLOCKED"), (None, "RUNNING")):
+            with self.subTest(active_turn=active_turn, state=state):
+                self.manager.store.execute("UPDATE workers SET active_turn=? WHERE id=?", (active_turn, worker))
+                self.manager.store.execute("UPDATE tasks SET state=? WHERE id=?", (state, task))
+                with patch.object(self.fake, "request", side_effect=ephemeral):
+                    result = self.manager.steer(worker, "router-a", turn, "Adjust the test", "Owner correction")
+                self.assertEqual(result, {"turnId": turn})
+        receipts = self.manager.store.rows("SELECT payload FROM events WHERE kind='steer'")
+        self.assertEqual([json.loads(row["payload"])["turn_id"] for row in receipts], [turn, turn])
+
+    def test_temp_steer_mismatch_reports_coordinator_turn_from_running_task(self):
+        opened = self.opened(kind="temp")
+        worker = opened["worker"]["id"]
+        task = self.send(opened)["task_id"]
+        self.manager._dispatch(self.manager.store.task(task))
+        turn = self.manager.store.task(task)["turn"]
+        self.manager.store.execute("UPDATE workers SET active_turn=NULL WHERE id=?", (worker,))
+        with patch.object(self.manager, "turns", return_value=[]), patch.object(self.fake, "request") as request:
+            with self.assertRaisesRegex(ValueError, f"Coordinator recorded active turn: {turn}.*ai-work status.*ai-work result") as failed:
+                self.manager.steer(worker, "router-a", "different-turn", "Adjust the test", "Owner correction")
+        self.assertNotIn("sync", str(failed.exception))
+        request.assert_not_called()
+
+    def test_temp_steer_preserves_event_and_reports_native_rejection(self):
+        opened = self.opened(kind="temp")
+        worker = opened["worker"]["id"]
+        task = self.send(opened)["task_id"]
+        self.manager._dispatch(self.manager.store.task(task))
+        turn = self.manager.store.task(task)["turn"]
+
+        def native_reject(method, params):
+            self.assertEqual(method, "turn/steer")
+            self.assertEqual(params["expectedTurnId"], turn)
+            self.assertTrue(self.manager.store.one("SELECT 1 FROM events WHERE kind='steer'"))
+            raise RpcError("No active native turn")
+
+        with patch.object(self.manager, "turns", return_value=[]), patch.object(self.fake, "request", side_effect=native_reject):
+            with self.assertRaisesRegex(RpcError, f"No active native turn.*Coordinator recorded active turn: {turn}.*ai-work status") as failed:
+                self.manager.steer(worker, "router-a", turn, "Adjust the test", "Owner correction")
+        self.assertNotIn("sync", str(failed.exception))
+
+    def test_formal_steer_uses_nonempty_native_list_as_preflight(self):
+        opened = self.opened()
+        worker = opened["worker"]["id"]
+        task = self.send(opened)["task_id"]
+        self.manager._dispatch(self.manager.store.task(task))
+        turn = self.manager.store.task(task)["turn"]
+        self.manager.store.execute("UPDATE workers SET active_turn=NULL WHERE id=?", (worker,))
+        self.assertEqual(self.manager.steer(worker, "router-a", turn, "Adjust the test", "Owner correction"), {"turnId": turn})
+        self.fake.complete(worker)
+        self.manager.store.execute("UPDATE workers SET active_turn=? WHERE id=?", (turn, worker))
+        with self.assertRaisesRegex(ValueError, f"Expected active turn changed.*{turn}.*sync"):
+            self.manager.steer(worker, "router-a", turn, "Adjust again", "Owner correction")
+
     def test_reuse_identity_and_idempotency(self):
         a = self.opened()
         self.assertEqual(a["worker"]["id"], self.opened()["worker"]["id"])
@@ -102,8 +175,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(one["task_id"], two["task_id"])
         self.manager._dispatch(self.manager.store.task(one["task_id"]))
         self.assertEqual(len(self.fake.started), 1)
-        self.assertEqual(self.fake.started[0][1]["model"], "gpt-6.1-sol")
-        self.assertEqual(self.fake.started[0][1]["effort"], "xhigh")
+        self.assertEqual(self.fake.threads[a['worker']['id']]['model'], 'gpt-6.1-sol')
+        self.assertEqual(self.fake.threads[a['worker']['id']]['reasoningEffort'], 'xhigh')
 
     def test_shared_file_change_requires_resync(self):
         a = self.opened()
@@ -167,11 +240,11 @@ class WorkflowTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "paused"):
             self.send(a)
 
-    def test_one_writer_per_worktree(self):
+    def test_explicit_exclusive_runs_one_writer_per_worktree(self):
         first = self.opened()
         with patch("shutil.which", return_value=None):
             second = self.manager.open("router-a", "Data platform", str(self.project), "Ingest", stream="ingest")
-        one, two = self.send(first), self.send(second)
+        one, two = self.send(first, exclusive=True), self.send(second)
         self.manager._dispatch(self.manager.store.task(one["task_id"]))
         self.manager._dispatch(self.manager.store.task(two["task_id"]))
         self.assertEqual(len(self.fake.started), 1)
@@ -186,7 +259,7 @@ class WorkflowTests(unittest.TestCase):
         with patch("shutil.which", return_value=None):
             self.manager.register_router("router-b", "Other", str(other))
             foreign = self.manager.open("router-b", "Other", str(other), "Docs", stream="docs")
-        running = self.send(first)
+        running = self.send(first, exclusive=True)
         self.manager._dispatch(self.manager.store.task(running["task_id"]))
         waiting = [self.send(second), self.send(third)]
         with patch("shutil.which", return_value=None):
@@ -272,6 +345,133 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn(t["task_id"], output.getvalue())
             self.assertEqual(watch({"session_id": "router-a"}), 0)
 
+    def watch_at_deadline(self, router="router-a"):
+        with patch.dict(os.environ, {"CCW_HOME": str(self.root / "state"), "CCW_WATCH_SECONDS": "86400"}), \
+                patch("claude_codex_workflow.hooks.time.monotonic", side_effect=[0, 45 * 60]), \
+                contextlib.redirect_stderr(io.StringIO()) as output:
+            code = watch({"session_id": router})
+        return code, output.getvalue()
+
+    def test_watch_expiry_renews_once_for_pending_tasks(self):
+        task = self.send(self.opened())["task_id"]
+        future = time.time() + 60
+        for state, deadline, queue_deadline in (
+            ("QUEUED", 0, future),
+            ("DISPATCHING", future, 0),
+            ("RUNNING", future, 0),
+        ):
+            with self.subTest(state=state):
+                self.manager.store.execute(
+                    "UPDATE tasks SET state=?,deadline=?,queue_deadline=? WHERE id=?",
+                    (state, deadline, queue_deadline, task),
+                )
+                code, output = self.watch_at_deadline()
+                self.assertEqual(code, 2)
+                self.assertEqual(len(output.splitlines()), 1)
+                self.assertIn(task, output)
+                self.assertIn("run `ai-work inbox` once", output)
+                self.assertIn("end your turn", output)
+                self.assertIsNone(self.manager.store.task(task)["notified"])
+
+    def test_watch_skips_tasks_at_or_past_their_deadlines(self):
+        task = self.send(self.opened())["task_id"]
+        now = time.time()
+        for state, deadline, queue_deadline in (
+            ("QUEUED", now + 60, now - 1),
+            ("RUNNING", now - 1, now + 60),
+            ("DISPATCHING", now, now + 60),
+        ):
+            with self.subTest(state=state):
+                self.manager.store.execute(
+                    "UPDATE tasks SET state=?,deadline=?,queue_deadline=?,started=? WHERE id=?",
+                    (state, deadline, queue_deadline, now - 60, task),
+                )
+                with patch("claude_codex_workflow.hooks.time.time", return_value=now):
+                    self.assertEqual(self.watch_at_deadline(), (0, ""))
+                self.assertEqual(self.manager.store.task(task)["state"], state)
+
+    def test_watch_does_not_sleep_when_only_expired_tasks_remain(self):
+        task = self.send(self.opened())["task_id"]
+        self.manager.store.execute("UPDATE tasks SET queue_deadline=0 WHERE id=?", (task,))
+        with patch.dict(os.environ, {"CCW_HOME": str(self.root / "state"), "CCW_WATCH_SECONDS": "2700"}), \
+                patch("claude_codex_workflow.hooks.time.sleep", side_effect=AssertionError("watch kept waiting")), \
+                contextlib.redirect_stderr(io.StringIO()) as output:
+            self.assertEqual(watch({"session_id": "router-a"}), 0)
+        self.assertEqual(output.getvalue(), "")
+
+    def test_watch_rechecks_deadline_before_sending_renewal(self):
+        task = self.send(self.opened())["task_id"]
+        deadline = time.time() + 1
+        self.manager.store.execute("UPDATE tasks SET queue_deadline=? WHERE id=?", (deadline, task))
+        with patch("claude_codex_workflow.hooks.time.time", side_effect=[deadline - 1, deadline]):
+            self.assertEqual(self.watch_at_deadline(), (0, ""))
+
+    def test_watch_skips_missing_deadlines_without_backfilling(self):
+        task = self.send(self.opened())["task_id"]
+        for value in (None, ""):
+            with self.subTest(queue_deadline=value):
+                self.manager.store.execute("UPDATE tasks SET queue_deadline=? WHERE id=?", (value, task))
+                self.assertEqual(self.watch_at_deadline(), (0, ""))
+                self.assertEqual(self.manager.store.task(task)["queue_deadline"], value)
+        self.manager.store.execute("UPDATE tasks SET state='RUNNING',deadline='' WHERE id=?", (task,))
+        self.assertEqual(self.watch_at_deadline(), (0, ""))
+        self.assertEqual(self.manager.store.task(task)["deadline"], "")
+
+    def test_watch_on_legacy_schema_delivers_completion_without_migration(self):
+        opened = self.opened()
+        done = self.send(opened, key="completed")["task_id"]
+        self.send(opened, key="legacy queued")
+        self.manager.store.finish(done, "READY", "done")
+        self.manager.store.execute("ALTER TABLE tasks DROP COLUMN queue_deadline")
+        code, output = self.watch_at_deadline()
+        self.assertEqual(code, 2)
+        self.assertIn(f"{done} (READY)", output)
+        self.assertEqual(self.watch_at_deadline(), (0, ""))
+        self.assertNotIn("queue_deadline", self.manager.store.task(done))
+
+    def test_watch_renewal_lists_at_most_three_unexpired_task_ids(self):
+        opened = self.opened()
+        expired = self.send(opened, key="expired")["task_id"]
+        self.manager.store.execute("UPDATE tasks SET queue_deadline=0 WHERE id=?", (expired,))
+        eligible = [self.send(opened, key=f"pending-{n}")["task_id"] for n in range(4)]
+        code, output = self.watch_at_deadline()
+        self.assertEqual(code, 2)
+        self.assertEqual(len(output.splitlines()), 1)
+        self.assertNotIn(expired, output)
+        self.assertEqual(sum(task in output for task in eligible), 3)
+
+    def test_watch_expiry_is_silent_without_pending_tasks(self):
+        self.assertEqual(self.watch_at_deadline(), (0, ""))
+        self.send(self.opened())
+        self.assertEqual(self.watch_at_deadline(router="router-b"), (0, ""))
+
+    def test_watch_expiry_skips_paused_manual_and_released_workers(self):
+        opened = self.opened()
+        self.send(opened)
+        for mode in ("paused", "manual", "released"):
+            with self.subTest(mode=mode):
+                self.manager.store.execute("UPDATE workers SET mode=? WHERE id=?", (mode, opened["worker"]["id"]))
+                self.assertEqual(self.watch_at_deadline(), (0, ""))
+
+    def test_watch_completion_takes_priority_over_renewal(self):
+        done = self.send(self.opened())["task_id"]
+        self.send(self.opened(kind="temp"))
+        data = {"session_id": "router-a"}
+
+        def finish_at_deadline(_seconds):
+            self.assertEqual(watch(data), 0)  # A concurrent hook for this Router cannot take the lock.
+            self.manager.store.finish(done, "READY", "done at the deadline")
+
+        with patch.dict(os.environ, {"CCW_HOME": str(self.root / "state"), "CCW_WATCH_SECONDS": "2700"}), \
+                patch("claude_codex_workflow.hooks.time.monotonic", side_effect=[0, 45 * 60 - .5, 45 * 60]), \
+                patch("claude_codex_workflow.hooks.time.sleep", side_effect=finish_at_deadline) as sleep, \
+                contextlib.redirect_stderr(io.StringIO()) as output:
+            self.assertEqual(watch(data), 2)
+        sleep.assert_called_once_with(.5)
+        self.assertIn(f"{done} (READY)", output.getvalue())
+        self.assertNotIn("run `ai-work inbox` once", output.getvalue())
+        self.assertIsNotNone(self.manager.store.task(done)["notified"])
+
     def test_guard_has_explicit_microtask_exception(self):
         path = self.project / "code.py"
         data = {"session_id": "router-a", "cwd": str(self.project), "tool_name": "Edit", "tool_input": {"file_path": str(path)}}
@@ -324,7 +524,7 @@ class WorkflowTests(unittest.TestCase):
                     self.assertEqual(context(data), 0)
                 hook = json.loads(output.getvalue())["hookSpecificOutput"]
                 self.assertEqual(hook["hookEventName"], "UserPromptSubmit")
-                self.assertIn("stable ID router-a", hook["additionalContext"])
+                self.assertIn("CCW status:", hook["additionalContext"])
                 rows = self.manager.store.rows("SELECT * FROM routers")
                 self.assertEqual(len(rows), 1)
                 self.assertEqual((rows[0]["id"], rows[0]["name"], rows[0]["cwd"]),
@@ -366,6 +566,17 @@ class WorkflowTests(unittest.TestCase):
 
 
 class InstallTests(unittest.TestCase):
+    def test_installed_watch_timeout_leaves_margin_for_expiry(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            install(home, "router", True)
+            settings = json.loads((home / ".claude/settings.json").read_text())
+            for event in ("PostToolUse", "Stop"):
+                hook, = settings["hooks"][event][0]["hooks"]
+                self.assertTrue(hook["asyncRewake"])
+                self.assertTrue(hook["command"].endswith(" hook watch"))
+                self.assertEqual(hook["timeout"] - 45 * 60, 5 * 60)
+
     def test_router_only_rollback_never_restores_unowned_codex_file(self):
         with tempfile.TemporaryDirectory() as temp:
             home = Path(temp)

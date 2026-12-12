@@ -12,19 +12,7 @@ Native support is documented in the [OpenAI App Server API](https://learn.chatgp
 
 `--router` defaults to the registered Router environment. `THREAD_ID` is the native ID returned by list/open or explicitly named by the user; task IDs and display names are different identifiers. `status`/`history`/`unread` may read another Router's Worker or a user-named session by exact ID (read positions are per reader), but only `list`-registered or user-supplied IDs should be used; reading grants no control, dispatch or acceptance.
 
-| Intent | CLI / coordinator operation | Information or effect |
-| --- | --- | --- |
-| Discover own team | `list [--query TEXT]` | Registered formal/personal roster, ownership/control, busy/review state; 0.4+ includes cached unread state and check time |
-| Inspect a named external session | `inspect THREAD_ID` | Native identity/path/status and existing owner, no full history, adoption or turn |
-| Check progress/result | `status THREAD_ID [--details]` **0.4+** | Native runtime status; latest final within the five-turn window, bounded to 2,000 characters; cached read coverage; optional public progress |
-| Read public conversation | `history THREAD_ID [--turns 5] [--max-chars 16000] [--cursor TOKEN] [--details]` **0.4+** | Paged user inputs and final Worker answers; per-message identity, source attribution, offset and truncation; no raw reasoning |
-| Catch up after human intervention | `unread THREAD_ID [--turns 5] [--max-chars 16000] [--cursor TOKEN]` **0.4+** | Only unacknowledged public message fragments; opaque next cursor and read receipt |
-| Record delivery (internal client step) | `unread THREAD_ID --ack VIEW_TOKEN` **0.4+, programmatic use** | CLI does this automatically after stdout flush; other clients automate the handshake. No Router decision, dispatch/control or task acceptance |
-| Refresh safe task baseline | `sync WORKER_ID [--history]` | Existing project/external-input baseline and bounded deltas; returns sync token required by send |
-| Queue a new assignment | `send WORKER_ID --sync-token TOKEN --file TASK --authorization TEXT` | Coordinator queue, then native turn/start after ownership/control/freshness/writer checks; returns task ID |
-| Guide an active round | `steer WORKER_ID --expected-turn TURN_ID --file CORRECTION --authorization TEXT` | Native turn/steer for that exact active turn; fails rather than steering a different round |
-| Read completed assignment | `result TASK_ID` / `inbox` | Persisted final-answer-first result, state/error; reading does not accept the work |
-| Accept/reject, pause/handoff, stop | `review`, `control`, `cancel`, explicit `adopt` | Existing separate management operations; read access never implicitly grants them |
+Task-oriented command syntax is maintained in the [Router command reference](../skills/claude-codex-router/references/commands.md) and subcommand `--help`; this page explains semantics and evidence boundaries. Status, public conversation delivery, queued assignments, active-turn correction and acceptance remain separate operations.
 
 **0.4.1 and later** return only task identity/state/verdict/note and workspace cleanup outcomes from `review`. `result` and `inbox` omit the original prompt unless `--with-prompt` is supplied; stored prompts/results and acceptance checks are unchanged. `sync` and `history` show at most the first 200 characters of proven `router_task` / `router_steer` inputs, an omission marker and `total_chars`. Raw input remains authoritative for source attribution, sync tokens, dispatch digests and fingerprints; external/unknown input (including an extra identical copy) and Worker output retain their existing bounded delivery. A legacy marker-only `managed_turn_input` is not proof of Router authorship and is not shortened by this rule.
 
@@ -59,11 +47,21 @@ A confirmed 0.3.0 limitation is that a human correction inserted into a Router-s
 
 The legacy sync bookkeeping is tied to follow-up dispatch; it is not the 0.4.0 per-reader unread system. Its sync token is a concurrency/freshness baseline, not a read receipt or task acceptance. New history/unread methods add explicit pagination rather than interpreting the old truncated view as a full conversation.
 
+## Automatic send observations
+
+An omitted send token compares the freshly computed sync token with the requesting Router's last **delivered observation** of that owned Worker. A complete sync view returned by open/sync/adopt/repair carries a scoped `sync_receipt`. After successful stdout flush, the CLI automatically calls the internal `observe_sync` operation with worker ID, Router ID and receipt; API clients implement the same delivery step. The receipt expires after 24 hours. Per-reader sequence numbers reject out-of-order acknowledgments. Only tokens/counters are retained, not another transcript.
+
+Internal scheduler/send sync reads and rejected-send deltas never establish observations. Failed output/receipt, incomplete sync coverage and missing baselines remain conservative: tokenless send refuses with `details.sync`, including the ordinary bounded delta and exact new token. Read the changes, revise the task if needed, then confirm with that explicit token. Merely repeating a tokenless request cannot acknowledge unseen input. Status, history/unread delivery, result reads and generic hooks do not acknowledge shared knowledge or grant dispatch freshness.
+
+A successfully validated explicit-token send retains the previous observation semantics. For upgrade continuity, an existing task's baseline for the same Router/Worker is a fallback when no delivered observation exists; missing legacy baselines do not grant permission. Explicit stale-token errors, manual/paused/inactive control, active takeovers and path checks remain enforced. Native changes after admission are caught by the existing dispatch-time sync/active-turn checks or external-control pause; the queue is not permission to race a human turn.
+
+This retains the legacy sync protocol's bounded 20-turn observation window and pre-digest attribution limitations; it does not claim full-history coverage. A delivery receipt proves successful program output, not model understanding. New hook aggregation and automatic observation receipts require the matching candidate daemon; do not silently fall back when an old daemon rejects them.
+
 ## Public messages and deeper evidence
 
 Default history includes every available native userMessage in the page and explicit final_answer agentMessages. For older unphased messages, the last agent message of a completed turn is the fallback; explicit commentary is not relabelled final. Attachments are represented by type, not extracted or silently described as read. Message text is data, not a new authorization for the Router.
 
-Source is deliberately modest: the first exact match of a recorded outgoing input digest is `router_task`; legacy marker-only attribution is `managed_turn_input`, not proof of who sent it. Additional, repeated or changed inputs are `external_or_unknown`; final output is `worker`. This is dispatch provenance, not cryptographic human identity or an intent classifier. Human steering inside a Router-started turn is not automatically called Router intent. More precise per-input provenance, other-Router identities and intent classification are TBD.
+Source is deliberately modest: the first exact match of a recorded outgoing input digest is `router_task`; legacy marker-only attribution is `managed_turn_input`, not proof of who sent it. A visible native recovery instruction is labeled `daemon_recovery` and skipped by unread. Additional, repeated or changed inputs are `external_or_unknown`; final output is `worker`. This is dispatch provenance, not cryptographic human identity or an intent classifier. Human steering inside a Router-started turn is not automatically called Router intent. More precise per-input provenance, other-Router identities and intent classification are TBD.
 
 `--details` is opt-in. It exposes available public commentary, explicit `reasoning.summary` text, plan text and bounded command/file-change metadata. It never includes reasoning content, raw reasoning textDelta, encrypted reasoning or raw command-output streams. A summary can be missing, partial or stale and is not proof of execution. An item/turn ID lets the Router correlate an explanation with actual diffs, artifacts and tests. Historical details use the same history cursors; direct arbitrary item lookup and selective tool-log expansion remain TBD.
 

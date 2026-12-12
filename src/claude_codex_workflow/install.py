@@ -15,10 +15,13 @@ import tempfile
 from pathlib import Path
 
 from . import __version__
-from .service import peek_runtime
+from .friction import set_monitor
+from .hooks import WATCH_MAX_SECONDS
+from .service import peek_runtime, state_root
 
 START = "<!-- claude-codex-workflow:begin -->"
 END = "<!-- claude-codex-workflow:end -->"
+WATCH_HOOK_TIMEOUT_SECONDS = WATCH_MAX_SECONDS + 5 * 60
 
 SHARED = (Path(__file__).resolve().parents[2] / "rules/entries/shared.md").read_text()
 
@@ -38,8 +41,14 @@ def block(text, content):
             opened = False
     if opened:
         raise ValueError("Malformed collaboration markers: unmatched begin; repair the entry before installing")
-    text = re.sub(re.escape(START) + r".*?" + re.escape(END) + r"\s*", "", text, flags=re.S).rstrip()
-    return text + "\n\n" + START + "\n" + content.rstrip() + "\n" + END + "\n"
+    managed = START + "\n" + content.rstrip() + "\n" + END
+    outside = re.split(re.escape(START) + r".*?" + re.escape(END), text, flags=re.S)
+    if len(outside) > 1:
+        # Replace the first block in place and retire duplicate owned blocks;
+        # preserve every byte outside the marker pairs, including whitespace.
+        return outside[0] + managed + "".join(outside[1:])
+    separator = "" if not text or text.endswith("\n\n") else "\n" if text.endswith("\n") else "\n\n"
+    return text + separator + managed + "\n"
 
 
 def entry(role):
@@ -88,8 +97,14 @@ def file_value(text, mode=0o644, previous=None):
     return value
 
 
-def owned_hook(command):
-    return "ai-work hook " in command
+def owned_hook(command, friction_script):
+    if "ai-work hook " in command:
+        return True
+    try:
+        args = shlex.split(command)
+    except ValueError:
+        return False
+    return len(args) == 3 and args[1] == str(friction_script)
 
 
 def launcher_python(binary, explicit=None):
@@ -161,10 +176,11 @@ def install(home=Path.home(), role="both", apply=False, python_executable=None):
         settings = home / ".claude/settings.json"
         data = json.loads(settings.read_text()) if settings.exists() else {}
         hooks = data.setdefault("hooks", {})
+        friction_script = current / "src/claude_codex_workflow/friction.py"
         for event, rows in list(hooks.items()):
             preserved = []
             for row in rows:
-                remaining = [h for h in row.get("hooks", []) if not owned_hook(h.get("command", ""))]
+                remaining = [h for h in row.get("hooks", []) if not owned_hook(h.get("command", ""), friction_script)]
                 if remaining:
                     preserved.append({**row, "hooks": remaining})
             hooks[event] = preserved
@@ -177,12 +193,20 @@ def install(home=Path.home(), role="both", apply=False, python_executable=None):
             "Stop": (None, "watch", True),
         }
         for event, (matcher, action, background) in specifications.items():
-            hook = {"type": "command", "command": command + " hook " + action, "timeout": 3000 if background else 20}
+            hook = {"type": "command", "command": command + " hook " + action,
+                    "timeout": WATCH_HOOK_TIMEOUT_SECONDS if background else 20}
             if background:
                 hook["asyncRewake"] = True
             row = {"hooks": [hook]}
             if matcher:
                 row["matcher"] = matcher
+            hooks.setdefault(event, []).append(row)
+        friction_command = shlex.join([interpreter["launcher_interpreter"], str(friction_script),
+                                      str(home / ".local/state/claude-codex-workflow")])
+        for event in ("PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionDenied"):
+            row = {"hooks": [{"type": "command", "command": friction_command, "async": True}]}
+            if event == "PostToolUse":
+                row["matcher"] = "Bash|PowerShell"
             hooks.setdefault(event, []).append(row)
         put(settings, json.dumps(data, ensure_ascii=False, indent=2) + "\n", 0o600)
     if role in {"worker", "both"}:
@@ -260,6 +284,10 @@ def install(home=Path.home(), role="both", apply=False, python_executable=None):
         manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
     pointer.write_text(json.dumps({"manifest": str(manifest_path), "release": str(release), "version": __version__}) + "\n")
     os.chmod(pointer, 0o600)
+    try:
+        set_monitor(state_root() if home == Path.home().resolve() else state, initial=True)
+    except OSError:
+        result["monitor_initialization_error"] = "Cannot start local tool counts; inspect the state directory before renewing explicitly."
     result["backup"] = str(backup)
     return result
 

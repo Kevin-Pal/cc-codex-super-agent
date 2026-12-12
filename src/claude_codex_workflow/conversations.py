@@ -11,7 +11,11 @@ import time
 import uuid
 from collections import Counter
 
+from . import native_recovery
+from .store import worker_view
+
 ROUTER_INPUT_SOURCES = {"router_task", "router_steer"}
+NON_EXTERNAL_INPUT_SOURCES = ROUTER_INPUT_SOURCES | {native_recovery.TRIGGER}
 
 
 def router_preview(text):
@@ -23,7 +27,8 @@ def fingerprint(value):
 
 
 def event_seq(store, thread_id):
-    row = store.one("SELECT max(seq) AS n FROM events WHERE worker=? AND kind IN ('turn/started','turn/completed','external_turn')", (thread_id,))
+    row = store.one("""SELECT max(seq) AS n FROM events WHERE worker=?
+        AND kind IN ('turn/started','turn/completed','external_turn','native_recovery_turn')""", (thread_id,))
     return row["n"] or 0
 
 
@@ -45,6 +50,11 @@ def managed_inputs(store, thread_id):
     """
     rows = {r["turn"]: {**r, "steer_digests": []} for r in store.rows(
         "SELECT id,turn,input_digest FROM tasks WHERE worker=? AND turn IS NOT NULL", (thread_id,))}
+    tasks = {r["id"]: r for r in rows.values()}
+    for recovery in native_recovery.receipts(store, thread_id).values():
+        if recovery["disposition"] == "rebound" and recovery["task"] in tasks:
+            old_turn = recovery["old_turn"]
+            rows.setdefault(old_turn, {**tasks[recovery["task"]], "turn": old_turn, "steer_digests": []})
     for event in store.rows("SELECT payload FROM events WHERE worker=? AND kind='steer'", (thread_id,)):
         payload = json.loads(event["payload"])
         if payload.get("turn_id") in rows and payload.get("input_digest"):
@@ -55,6 +65,7 @@ def managed_inputs(store, thread_id):
 def input_sources(turn, managed=None):
     """Match each recorded outbound input at most once, including repeated steers."""
     sources = {}
+    recovery = native_recovery.marker_index(turn)
     original_seen = False
     steers = Counter(managed.get("steer_digests", ())) if managed else Counter()
     for index, item in enumerate(turn.get("items", [])):
@@ -63,7 +74,9 @@ def input_sources(turn, managed=None):
         content = item.get("content", [])
         text = content[0].get("text", "") if len(content) == 1 and content[0].get("type") == "text" else None
         source = "external_or_unknown"
-        if managed:
+        if index == recovery:
+            source = native_recovery.TRIGGER
+        elif managed:
             value = fingerprint(text) if text is not None else None
             if not original_seen and managed.get("input_digest") and value == managed["input_digest"]:
                 source, original_seen = "router_task", True
@@ -181,7 +194,7 @@ class Conversations:
 
     def observe(self, router, thread_id, records):
         for row in records:
-            if row["source"] in ROUTER_INPUT_SOURCES:
+            if row["source"] in NON_EXTERNAL_INPUT_SOURCES:
                 # Known Router-authored context is not unread content. Remove
                 # older observations without claiming its hidden suffix was read.
                 self.store.execute("DELETE FROM interaction_reads WHERE router=? AND thread=? AND item=?", (router, thread_id, row["key"]))
@@ -225,7 +238,7 @@ class Conversations:
         rendered, receipts, budget, following = [], [], max_chars, None
         for index in range(start, len(records)):
             row = records[index]
-            preview = row["source"] in ROUTER_INPUT_SOURCES
+            preview = row["source"] in NON_EXTERNAL_INPUT_SOURCES
             if unread and preview:
                 continue
             text = router_preview(row["text"]) if preview else row["text"]
@@ -315,10 +328,25 @@ class Conversations:
 
     def status(self, thread_id, router, details=False):
         native = self.selected(thread_id, router)
-        registered = self.store.one("SELECT router,mode,kind FROM workers WHERE id=?", (thread_id,))
+        registered = self.store.one("SELECT router,mode,kind,tier,inactive,active_turn,exclusive_default FROM workers WHERE id=?", (thread_id,))
+        if registered:
+            worker_view(registered)
+        settings = None
+        task = None
+        if registered and registered['router'] == router:
+            settings = self.manager.model_settings(self.store.worker(thread_id), native)
+            task = self.store.one("""SELECT id,state,turn,exclusive FROM tasks WHERE worker=? AND router=?
+                ORDER BY CASE WHEN turn=? THEN 0 WHEN state IN ('RUNNING','DISPATCHING') THEN 1 ELSE 2 END,
+                created DESC,rowid DESC LIMIT 1""", (thread_id, router, registered["active_turn"]))
+            if task:
+                task["exclusive"] = bool(task["exclusive"])
+        if registered:
+            registered.pop("active_turn")
+            registered["exclusive_default"] = bool(registered["exclusive_default"])
         if native.get("ephemeral"):
-            task = self.store.one("SELECT id,state,result,turn FROM tasks WHERE worker=? ORDER BY created DESC LIMIT 1", (thread_id,))
-            return {"thread_id": thread_id, "status": native.get("status"), "task": task, "history_available": False, "control_changed": False}
+            if task:
+                task["result"] = self.store.task(task["id"])["result"]
+            return {"thread_id": thread_id, "status": native.get("status"), "task": task, "model_settings": settings, "history_available": False, "control_changed": False}
         seq = self.event_seq(thread_id)
         data, older = self.page(thread_id, 5, None)
         previous = self.store.one("SELECT * FROM interaction_heads WHERE router=? AND thread=?", (router, thread_id))
@@ -329,6 +357,7 @@ class Conversations:
         self.head(router, thread_id, seq, complete, data[0]["id"] if data else None)
         last = next((r for r in records if r["role"] == "agent" and r["turn_status"] != "inProgress"), None)
         result = {"thread_id": thread_id, "status": native.get("status"), "registration": registered,
+                  "model_settings": settings, "task": task,
                   "read_state": self.summary(router, thread_id), "last_result": None if not last else
                   {"turn_id": last["turn_id"], "text": last["text"][:2000], "truncated": len(last["text"]) > 2000},
                   "history_available": True, "older_history_available": bool(older), "control_changed": False}

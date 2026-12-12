@@ -8,12 +8,12 @@ import sys
 import time
 from pathlib import Path
 
-from .service import call, restart_daemon, serve
+from .service import call, restart_daemon, serve, state_root
 from .store import TERMINAL
 
 ROUTER_COMMANDS = (
     "open", "sync", "send", "adopt", "list", "result", "inbox", "review", "cancel", "control", "events", "direct", "router", "steer", "takeover",
-    "inspect", "repair", "workspace", "status", "history", "unread",
+    "inspect", "repair", "workspace", "status", "history", "unread", "stats",
 )
 
 
@@ -29,6 +29,12 @@ def parser():
     daemon.add_argument("--timeout", type=float, default=300)
     for name in ROUTER_COMMANDS:
         c = sub.add_parser(name)
+        if name == "stats":
+            c.add_argument("--router", help="Filter by Router ID; default includes all local Routers")
+            c.add_argument("--days", type=int, default=30, help="Number of UTC dates including today")
+            c.add_argument("--side", choices=["claude", "codex"])
+            c.add_argument("--renew", action="store_true", help="Renew local collection for 1..90 days (default 30); writes state")
+            continue
         c.add_argument("--router", default=os.environ.get("CCW_ROUTER_ID") or os.environ.get("CLAUDE_CODE_SESSION_ID"))
         if name in {"open", "adopt", "router"}:
             c.add_argument("--router-name", default=os.environ.get("CCW_ROUTER_NAME") or "Router")
@@ -46,6 +52,9 @@ def parser():
             c.add_argument("--isolation", choices=["none", "worktree"], default="none")
             c.add_argument("--repo")
             c.add_argument("--base")
+        if name in {"open", "send"}:
+            c.add_argument("--exclusive", action=argparse.BooleanOptionalAction, default=None,
+                           help="Default for future tasks on open; override for this task on send")
         if name in {"inspect", "status", "history", "unread"}:
             c.add_argument("thread_id")
         if name in {"history", "unread"}:
@@ -80,9 +89,10 @@ def parser():
         if name == "steer":
             c.add_argument("--expected-turn", required=True)
         if name == "send":
-            c.add_argument("--sync-token")
+            c.add_argument("--sync-token", help="Explicit observed baseline; omitted uses the last delivered observation and rejects with a delta if it changed")
             c.add_argument("--key")
             c.add_argument("--tier", choices=["easy", "hard", "xhard"])
+            c.add_argument("--override-human", action="store_true", help="Override human settings only with --tier and --authorization quoting the human instruction and its source")
             c.add_argument("--minutes", type=int, default=45)
             c.add_argument("--queue-minutes", type=int, default=45)
         if name in {"result", "review", "cancel"}:
@@ -95,7 +105,10 @@ def parser():
             c.add_argument("--verdict", choices=["accept", "reject"], required=True)
             c.add_argument("--note", required=True)
         if name == "control":
-            c.add_argument("mode", nargs="?", choices=["automatic", "manual", "paused", "released"])
+            c.add_argument("mode", nargs="?", choices=["automatic", "manual", "paused", "inactive", "released"])
+            c.add_argument('--unlock-model', action='store_true', help='Release a human model lock on explicit human instruction')
+            c.add_argument('--authorization', help='Quote the human unlock instruction and its source')
+            c.add_argument('--tier', choices=['easy', 'hard', 'xhard'], help='With --unlock-model, select settings for the next dispatch')
             preference = c.add_mutually_exclusive_group()
             preference.add_argument("--pin", dest="pinned", action="store_true", default=None)
             preference.add_argument("--unpin", dest="pinned", action="store_false")
@@ -150,16 +163,27 @@ def main(argv=None):
         if command == "hook":
             from .hooks import run
             return run(a["event"])
-        if command in {"install", "uninstall"}:
+        if command == "stats":
+            from .friction import stats
+            result = stats(state_root(), **a)
+        elif command in {"install", "uninstall"}:
             from .install import install, uninstall
             result = install(**a) if command == "install" else uninstall(**a)
         else:
+            if command in {"open", "send"} and a.get("exclusive") is None:
+                a.pop("exclusive", None)  # Ordinary commands still work before the daemon is restarted.
             if command != "doctor" and not a.get("router"):
                 raise ValueError("Router ID missing: use --router, CCW_ROUTER_ID or CLAUDE_CODE_SESSION_ID")
             if command == "open" and a.get("repo"):
                 a["repo"] = str(Path(a["repo"]).expanduser().resolve(strict=True))
             if command in {"open", "router"} and a.get("cwd"):
                 a["cwd"] = str(Path(a["cwd"]).expanduser().resolve(strict=True))
+            scope_key = {"direct": "paths", "takeover": "scope"}.get(command)
+            if scope_key and a.get(scope_key):
+                if any(not path.strip() for path in a[scope_key]):
+                    raise ValueError("Write scopes cannot be blank")
+                # Resolve relative to this CLI invocation, never the daemon.
+                a[scope_key] = [str(Path(path).expanduser().resolve()) for path in a[scope_key]]
             if command in {"send", "steer"}:
                 path = a.pop("file")
                 a["prompt"] = path.read_text() if path else a.pop("text")
@@ -178,6 +202,13 @@ def main(argv=None):
                     break
                 time.sleep(.5)
         print(json.dumps({"ok": True, "result": result}, ensure_ascii=False), flush=True)
+        if command in {"sync", "open", "adopt", "repair"}:
+            view = result if command == "sync" else result.get("sync", {})
+            if view.get("sync_receipt"):
+                try:
+                    call("observe_sync", {"worker_id": view["thread_id"], "router": a["router"], "receipt": view["sync_receipt"]}, autostart=False)
+                except Exception:
+                    pass  # Failed delivery receipts keep tokenless dispatch conservative.
         if command in {"history", "unread"} and result.get("view_token"):
             # Delivery bookkeeping is deterministic, not another model decision.
             # If output or this receipt fails, leave data unread (at-least-once).
@@ -190,7 +221,10 @@ def main(argv=None):
     except BrokenPipeError:
         return 1
     except Exception as error:
-        print(json.dumps({"ok": False, "error": str(error)}, ensure_ascii=False))
+        response = {"ok": False, "error": str(error)}
+        if hasattr(error, "details"):
+            response["details"] = error.details
+        print(json.dumps(response, ensure_ascii=False))
         return 1
 
 

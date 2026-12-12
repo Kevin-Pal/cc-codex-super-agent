@@ -5,6 +5,13 @@ from functools import lru_cache
 from pathlib import Path
 
 
+def absolute_scope(raw):
+    path = Path(raw)
+    if not path.is_absolute():
+        raise ValueError("Write scopes must be absolute at the coordinator boundary")
+    return str(path.resolve())
+
+
 def overlaps(left, right):
     left, right = Path(left).resolve(), Path(right).resolve()
     return left.is_relative_to(right) or right.is_relative_to(left)

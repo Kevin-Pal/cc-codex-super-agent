@@ -65,6 +65,7 @@ No native Claude Agent Teams/nested-session runtime, DSH dependency, extra model
 ## Why this design
 
 - One intentional project entry lets people attach one path and gives a formal team one shared rules/state authority. Filename responsibility is a task boundary; it should not fragment long-lived sessions into new projects.
+- Up to three formal Workers from one Router may write in the same tree. Exclusive tasks wait for other writers and keep the tree to themselves. A Worker runs one turn at a time, and overlapping trees from different Routers remain mutually exclusive.
 - Formal sessions optimize continuity and human intervention. Temps optimize bounded independent execution and optional isolation. Changing the task's execution target need not create another permanent chat.
 - External sessions retain their existing owner, knowledge and project identity; explicit collaboration/takeover is different from growing this Router's team.
 - Human access, native session lifetime, framework registration and task acceptance are separate. Finishing work does not delete a formal Worker; deleting a checkout does not stop or delete a native session.

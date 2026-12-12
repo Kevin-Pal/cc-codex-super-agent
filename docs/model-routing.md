@@ -1,6 +1,6 @@
 # 执行路径和模型分档
 
-状态：设计策略，尚未应用到现有客户端配置。分档反映本项目的使用方向，不是跨任务通用性能排名或套餐价格承诺。
+0.5.14 的三档按模型家族解析，表中版本仅为示例。外部 `codex-tier` 需提供与各档家族匹配的模型和可用强度。档位用于分配任务和审核，实际部署版本与可用映射由 doctor 核对。
 
 ## 先选择执行路径
 
@@ -19,24 +19,65 @@
 
 | 档位 | 家族 | effort | 默认用途 |
 | --- | --- | --- | --- |
-| easy | Luna | max | 批量、多并发、规格清楚的简单工作 |
-| hard | Sol | xhigh | 日常默认 Worker、调查/实现/调试、重要审核 |
-| xhard | Astra | 由实例现有配置给出 | 极难任务、重大判断、hard 遇到根因性瓶颈 |
+| easy | Luna（`gpt-6-luna`） | max | 批量、多并发、规格清楚的简单工作 |
+| hard | Sol（`gpt-6.2-sol`） | xhigh | 日常默认 Worker、调查/实现/调试、重要审核 |
+| xhard | Astra（`gpt-6.2-astra`） | xhigh | 严重 debug、正式 Worker 攻坚、关键判断 |
 
-实例现有 xhard 若为 xhigh，继续保持；本次没有要求改为 max。用户点名的档位优先。权限、网络、依赖或规格错误不靠升模型解决。批量项若复杂度上升应送 hard；hard 的结果若已有充分验收证据，不自动再加 xhard。
+平常以 hard 为主。Router 可按任务判断自主选 xhard，严重 debug 可直接 `open --kind temp --tier xhard`，正式 Worker 进入攻坚可用 `send --tier xhard`，无需等待 hard 先失败。攻坚结束后用 `send --tier hard` 回到日常档。选定的档会持续生效，直到下一次明确选档；人工锁定和用户指定仍优先。权限、网络、依赖或规格错误不靠升模型解决。
 
-每次新建 Worker 或空闲回合准备时，从既有分档映射和可用模型目录解析该家族的最新可用版本。记录所用 model/effort 与映射版本，避免写死 `gpt-N`。同一家族版本变化在回合边界通过兼容检查后应用，保留 thread ID 并记录切换；活动回合不换模型。无法确认新版本兼容时保留已验证版本并报告，不悄悄跨家族替代。
+额度充足时沿用现有强度。OpenAI 的公开指南按任务给出强度建议，没有为本项目的 6.2 档位规定统一 effort。用工作包限定范围、要求最小改动来控制过度推演和过度工程。按任务下调到 high/medium 的自适应 effort 留在 TBD。[GPT-6.2 Codex 指南](https://learn.chatgpt.com/guides/prompting-gpt-6-2-astra#match-reasoning-effort-to-the-task)
 
-执行档与审核档分开选择；切模型不会自动得到独立审核。需要独立审核时使用另一条 reviewer thread。
+新建 Worker 或显式 `send --tier` 时，从实例映射与原生目录解析 model/effort。显式选档在原生确认后一起保存登记档位和选择值。执行档与审核档分开选择；独立审核使用另一条 reviewer thread。
 
-### 按任务周期定档（2026-11-09 设计方向，尚未实现）
+### Worker 模型与强度
 
-作者观察：三档把思考强度固定下来，部分任务有过度思考、耗时偏长的倾向，但效果不错。让 Router 每轮细调模型和 effort，判断不一定准，还要额外花 Router token。所以暂不增加档位，也不做自动调档，改为：
+Router 选档后持续生效，直到再次选档。检测到 Desktop 修改或按用户要求代改时，协调器会锁定设置并跨重启保留。锁定期间每次调整都需要明确授权。人可要求解锁并指定新档，或保留当前设置交回 Router 管理。协调器在派发时执行这些检查。
 
-- **在任务周期开头定一次档，周期内保持不变。** 一个任务从第一次派发到验收算一个周期。返工和补充要求沿用同一档，避免频繁切换破坏缓存命中。下一个任务开始时再在 easy/hard/xhard 中选。
-- **人也可以调档。** 人能在 Desktop 里直接介入同一个 Worker，也就能改它的模型和强度。人的选择应优先于 Router 的默认档。
+`open --tier` 设置初始档；复用/恢复同 stream 的 inactive Worker 时不重选。router 表示 Router 管理，human 表示人工锁定，unknown 按 router 处理；不会因为两个值相同而隐式解锁。Router 代人覆盖须有 `--override-human` 与引用原话/来源的 `--authorization`，成功后仍是 human；锁定的普通派活省略 model/effort。
 
-现状（0.4.2）：`ai-work send --tier` 只对这一次发送生效，后续不带 `--tier` 的发送会回到 Worker 登记的档。另外，每次自动派发都会带上档位对应的 model/effort，所以人在 Desktop 里改过的设置会被下一次派发覆盖。这与“人的决定优先”不一致，记为待修复项。
+### 同家族版本跟随
+
+Router 管理的正式 Worker 在下一次普通派发前，以最新可读的原生设置确认来源。程序只在当前所选模型和登记档位家族一致、`codex-tier` 映射给出可解析的更高同家族版本、目录确认它支持已选 effort 时升级。保留已选 effort，遵守实例 pin，不降版本、不跨家族。原生确认后，Router 基线、所选设置和 `model_version_followed` 事件一起提交。先前排队的普通任务继承已生效设置，避免把旧快照写回。
+
+human 锁定时，sync/status 可以显示 `newer_version_available` 供 Router 和人讨论，提示本身不写事件、不改设置；它按人工当前模型家族查询映射。unknown、不可读和 temp 继续沿用原有派发逻辑。解锁附带 tier 时解析当前映射并于下次派发应用；无 tier 时保留原生值，后续有资格随同家族映射更新。
+
+### 解除人工锁定
+
+```sh
+ai-work control WORKER_ID --unlock-model --authorization "人的原话及来源"
+ai-work control WORKER_ID --unlock-model --authorization "人的原话及来源" --tier X
+```
+
+授权非空是必需条件。不带 tier 时，将来源显式改为 router，基线和所选设置取原生当前 model/effort，Worker 登记档位不变；带 tier 时保存 X 的所选值，下次派活真正写入原生参数。当前活动回合不切换，manual/paused 模式不改变也不阻止解锁；模型解锁与 mode/pin 变更分别执行。后续 Desktop 再改会重新锁定。
+
+`human_model_unlocked` 记录之前的值、新目标值、当前原生基线和人的授权，标明是否下次派活应用；来源及事件同事务提交。未锁定时返回“未锁定”，不改选档、不写事件（即使附带 tier）；这时可按第 1 条用 send 选档。已锁定但原生当前字段不可读时，无法建立真实基线，会保留锁并报错，不用缓存冒充当前值。旧队列仍受新鲜度校验，解锁后续派应读取新视图。
+
+### 来源识别与兼容边界
+
+router 表示由 Router 管理（从未锁定或已由人明确解锁）；human 表示人工锁定；unknown 表示没有可证明的 Router 基线，按 router 处理，不冒称人工设置。sync/status 返回 `model_settings`，human 的具体值、时间及 hook 的 `human model: X/Y` 保留。来源是保护性推断，不是身份认证。
+
+保留 `--override-human` 这个现有名称，不增加同义参数。程序验证标志、tier 与非空授权并记录原文；原话来源是否真实充分仍由 Router 负责。人工授权请求只在原生成功后更新选档缓存；取消排队请求或未取得原生确认不会制造一次成功覆盖，也不会借普通任务重新写入被取消的值。新的人工设置仍使旧排队任务失效；活跃回合不改档，manual/paused/inactive 语义和 temp 生命周期不变。Router 自适应调强度（不换模型）留在 TBD，本版不实现。
+
+原生依据（Codex 0.167.0 的生成 schema 与 0.5.1 调研的只读临时线程探针）：`thread/read` 的 `thread.model` / `thread.reasoningEffort` 是已加载线程的当前配置，否则是最新持久化值；`reasoningEffort=null` 可以表示未设强度，保留它。`thread/resume` 的顶层 `model` / `reasoningEffort` 也有值，但 resume 可能加载/订阅线程，本功能不拿它当只读查询。`Turn` 不带 model/effort，不能宣称得到了每轮实际执行遥测；不读取私有 rollout 文件。
+
+`thread/settings/update` 可在不发消息、不启动模型请求时更新后续配置，并发出 `thread/settings/updated.threadSettings.model` / `effort`。这是原生服务能力，不证明每个 Desktop 版本都在点击选择器时立即提交。如果选择仍只存在客户端本地，API 暂时看不到；提交到原生端后下一次读取才能识别。旧库优先从最近已确认的 Router turn 恢复基线；没有可证明基线时记为 unknown，不要求为不存在的人工操作取得授权。
+
+**字段不可读时降级而非停工。** `model_settings.observable=false` 与 warning 在 send 返回和 sync/status 中明确表示“无法确认是否有人工设置”；source 只保留最后有依据的来源，不能据此声称当前配置已核实。普通发送和已排队的普通任务都省略 model/effort，继承原生设置，不因不可读而 BLOCKED。router/unknown 可自由显式 `--tier`；已有 human 锁定则仍须人工授权覆盖；入队或派发时记录 `model_tier_selected_unobservable`，含目标值、授权和提示，每任务只记一次。可读转不可读另记一次 `model_settings_unobservable`。任务保存是否显式选档，避免把旧的 model 快照误当新选择；如果派发时重新读到有效 human 设置，原有授权检查和新鲜度校验仍适用。其他 BLOCKED 条件、活跃回合和控制权限制不变，不读取私有 rollout 文件。
+
+设置没有作者字段，因此 human 是保护性来源推断，不是身份认证；选了相同值或两次观察之间改回原值无法识别。原生协议没有设置版本的 compare-and-set：显式选档、已授权覆盖和自动版本跟随，在最后读取与原生执行之间有相同的竞态窗口。未触发写入的普通继承不发送 model/effort。避免在 Desktop 调档的同时触发 Router 改档。
+
+来源：[官方 App Server 指南](https://learn.chatgpt.com/docs/app-server)、[0.167.0 读取实现](https://github.com/openai/codex/blob/rust-v0.167.0/codex-rs/app-server/src/request_processors/thread_processor.rs#L3077)、[原生 settings-only 更新测试](https://github.com/openai/codex/blob/rust-v0.167.0/codex-rs/app-server/tests/suite/v2/thread_settings_update.rs#L230)。0.5.1 调研时的只读探针创建了独立 ephemeral/read-only 线程，读取值与创建请求一致，零模型回合，结束后解除订阅；未改正式 Worker。
+
+### 安装后手工验证（8 步）
+
+1. Router 验收、安装并安排空闲重启后，确认 doctor 为 0.5.14 且 daemon/current 一致；选专用测试 Worker。
+2. `ai-work sync WORKER_ID` 记录起始 `model_settings`，等待该 Worker idle。
+3. 在 Desktop 改模型/强度但不发送消息；运行 `ai-work status WORKER_ID`，记录该客户端是否立即提交变化。此步不预设结果。
+4. 在 Desktop 发“只回复设置测试确认，不改文件”，等待完成；再 sync，确认 human 来源、模型/强度、检测时间及 hook 提示。
+5. Router 用不带 `--tier` 的 send 派“只回复续派确认，不改文件”，附本次测试授权；完成后在 Desktop/status 确认人的模型/强度保持。
+6. 尝试单独 `send --tier easy`，确认被拒且不入队；不要为了通过检查而自行添加 override。
+7. 若人明确授权测试覆盖，使用 `--tier X --override-human` 并在 authorization 引原话来源；确认覆盖事件与 human 来源，再用不带 tier 的新任务验证 X 保持，并确认再次无授权 tier 被拒。
+8. 人明确授权解锁后，用 control --unlock-model（可附 tier）确认来源 router、模式不变、事件完整且下次派发实际应用；随后无授权的 Router tier 可用，Desktop 再改会重新锁定，重复解锁未锁定对象无事件。
 
 
 ## Claude 模型

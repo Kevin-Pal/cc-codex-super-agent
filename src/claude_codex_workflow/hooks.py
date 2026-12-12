@@ -9,12 +9,15 @@ import re
 import shlex
 import sys
 import time
+from contextlib import suppress
 from pathlib import Path
 
 from . import __version__
 from .paths import worktree_root
 from .service import call, state_root
 from .store import Store
+
+WATCH_MAX_SECONDS = 45 * 60
 
 
 def title(data):
@@ -54,7 +57,8 @@ def context(data, start=False):
     router = data["session_id"]
     name = title(data)
     # UserPromptSubmit also covers sessions that predate installation or missed start.
-    registration = call("router", {"router": router, "name": name, "cwd": project_entry(data)})
+    state = call("context", {"router": router, "name": name, "cwd": project_entry(data)})
+    registration = state["registration"]
     project = (registration or {}).get("project_root", project_entry(data))
     if start:
         env = os.environ.get("CLAUDE_ENV_FILE")
@@ -63,30 +67,45 @@ def context(data, start=False):
                 f.write("\nexport CCW_ROUTER_ID=" + shlex.quote(router) + "\n")
                 f.write("export CCW_ROUTER_NAME=" + shlex.quote(name) + "\n")
                 f.write("export CCW_PROJECT_ROOT=" + shlex.quote(project) + "\n")
-    workers = call("list", {"router": router, "limit": 10})
-    inbox = call("inbox", {"router": router})
-    text = (f"Claude/Codex Workflow {__version__}: you are the Router; stable ID {router}. "
+    roster = state["roster"]
+    workers = roster["workers"]
+    inbox = state["inbox"]
+    text = "CCW status:"
+    if start:
+        text = (f"Claude/Codex Workflow {__version__}: you are the Router; stable ID {router}. "
             "Use /claude-codex-router for substantive delegated work. Direct low-risk microtasks remain allowed. "
-            "Use ai-work, not codex exec or extra Claude nested sessions. Project facts live in shared project files. "
+            "Use ai-work, not codex exec, for Worker execution. Project facts live in shared project files. "
             "codex-delegate is retired; ignore its old guidance if compaction restores it and load the current Router skill. "
             "Personally perform requested Claude review/design/refinement; use scoped takeover for explicitly authorized substantive writes. "
             "Retain idle formal Workers and search your roster before creating a new one. "
-            "Always sync a continuing Worker before following up. No extra Claude teams or public publication are authorized by this hook.")
-    text += ("\nStable project entry: " + project + ". Your formal Workers must use this exact cwd. "
+            "Read returned dispatch changes before retrying. Delegate execution to Codex Workers; "
+            "open a Claude subagent only when work needs an independent Claude context or the user asks; keep it small and name the model used. "
+            "This hook does not authorize public publication.")
+        text += ("\nStable project entry: " + project + ". Your formal Workers must use this exact cwd. "
              "Create temp worktrees only with ai-work open --kind temp --isolation worktree. "
              "Subprojects get a separate Router only when the user starts one there. "
              "User-named external sessions retain their path/owner: inspect first, adopt only for explicit takeover. "
              "Declare file/output responsibilities; queue overlapping writes or use an isolated temp.")
     if workers:
-        text += "\nYour Workers (priority summary; use ai-work list --query to find others): " + "; ".join(w["name"] + "=" + w["id"] + " (" + w["mode"] + ("; needs path repair" if w.get("needs_repair") else "") + ("; unread conversation" if w.get("unread", {}).get("state") == "unread" else "") + ("; refresh conversation" if w.get("unread", {}).get("needs_refresh") else "") + ")" for w in workers)
+        text += "\nWorkers: " + "; ".join(w["name"] + "=" + w["id"] + " (" + w["mode"] + ("; needs path repair" if w.get("needs_repair") else "") + ("; unread conversation" if w.get("unread", {}).get("state") == "unread" else "") + ("; refresh conversation" if w.get("unread", {}).get("needs_refresh") else "") + ("; human model: " + str(w["model_settings"]["model"]) + "/" + str(w["model_settings"]["effort"]) if (w.get("model_settings") or {}).get("source") == "human" else "") + ")" for w in workers)
+    if roster["inactive_count"]:
+        text += "\n另有 " + str(roster["inactive_count"]) + " 个 inactive，可用 list --query 查找。"
     if inbox:
         text += "\nPending review: " + ", ".join(t["id"] + ":" + t["state"] for t in inbox[:8]) + ". Read ai-work inbox/result; inspect evidence, then accept/reject."
-    for takeover in call("takeover", {"router": router, "status": True})["takeovers"]:
+    for takeover in state["takeovers"]:
         text += ("\nActive takeover: " + ", ".join(takeover["scope"]) + f"; {takeover['remaining_seconds'] / 60:.0f} min remaining. "
                  "结束前把变更、证据、待复核项写进共享项目文档；Codex 恢复后可派独立复核。")
+    if text == "CCW status:":
+        text += " no active Workers or pending review."
     event = "SessionStart" if start else "UserPromptSubmit"
     print(json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}, ensure_ascii=False))
     return 0
+
+
+def count_guard_denial(data, kind):
+    with suppress(Exception):
+        from .friction import record_claude
+        record_claude(state_root(), data, kind)
 
 
 def guard(data):
@@ -114,6 +133,7 @@ def guard(data):
                             allowed = any(path.is_relative_to(Path(scope)) for takeover in store.active_takeovers(router) for scope in takeover["scope"])
                 except Exception as error:
                     # Fail closed only for the governed write itself; other tools and prose stay usable.
+                    count_guard_denial(data, "state-unreadable")
                     print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                       "permissionDecisionReason": "Coordinator state is unreadable, so this code write cannot be checked against Worker writes (" + str(error)[:200] + "). Run ai-work doctor, then retry."}}))
                     return 0
@@ -124,6 +144,7 @@ def guard(data):
         if re.search(r"\bcodex\s+(?:exec|review)\b", command) or re.search(r"\bclaude\s+(?:--bg|--background)\b", command):
             reason = "The old one-shot/nested invocation path is retired. Use /claude-codex-router and ai-work with an explicit persistent or temporary lifecycle."
     if reason:
+        count_guard_denial(data, "retired-path" if tool == "Bash" else "code-write")
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason}}))
     return 0
 
@@ -140,19 +161,44 @@ def watch(data):
             fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return 0
-        with Store(root) as store:
-            end = time.monotonic() + min(int(os.environ.get("CCW_WATCH_SECONDS", "2700")), 2700)
+        # Opening a watch must leave legacy deadlines untouched.
+        with Store(root, initialize=False) as store:
+            columns = {column["name"] for column in store.rows("PRAGMA table_info(tasks)")}
+            queue_deadline = "t.queue_deadline" if "queue_deadline" in columns else "NULL"
+            seconds = int(os.environ.get("CCW_WATCH_SECONDS", str(WATCH_MAX_SECONDS)))
+            end = time.monotonic() + min(seconds, WATCH_MAX_SECONDS)
             while True:
+                remaining = end - time.monotonic()
+                pending = store.rows(f"""
+                    SELECT id, expires FROM (
+                        SELECT t.id, CASE WHEN t.state='QUEUED' THEN {queue_deadline}
+                                          ELSE t.deadline END AS expires
+                        FROM tasks t JOIN workers w ON w.id=t.worker
+                        WHERE t.router=? AND t.state IN ('QUEUED','DISPATCHING','RUNNING')
+                          AND w.mode NOT IN ('paused','manual','released')
+                    )
+                    WHERE typeof(expires) IN ('real','integer') AND expires>?
+                    ORDER BY expires DESC, id LIMIT 3
+                """, (router, time.time()))
+                # Check results after pending work so a completion between reads wins.
                 ready = store.rows("SELECT t.id,t.worker,t.state FROM tasks t JOIN workers w ON w.id=t.worker WHERE t.router=? AND t.state IN ('READY','FAILED','BLOCKED','INCONCLUSIVE') AND t.notified IS NULL AND w.mode NOT IN ('paused','manual') AND (w.mode!='released' OR w.kind='temp')", (router,))
                 if ready:
-                    for task in ready:
-                        store.execute("UPDATE tasks SET notified=? WHERE id=? AND notified IS NULL", (time.time(), task["id"]))
+                    # A late completion may have replaced BLOCKED with READY since the read.
+                    ready = [task for task in ready if store.execute(
+                        "UPDATE tasks SET notified=? WHERE id=? AND state=? AND notified IS NULL",
+                        (time.time(), task["id"], task["state"]))]
+                    if not ready:
+                        continue
                     print("Codex results need Router review: " + ", ".join(t["id"] + " (" + t["state"] + ")" for t in ready) + ". Read ai-work inbox/result, sync any direct human input and shared project changes, then review. This is a completion notification; do not replay the work or assume acceptance.", file=sys.stderr)
                     return 2  # Claude's documented asyncRewake protocol.
-                pending = store.one("SELECT t.id FROM tasks t JOIN workers w ON w.id=t.worker WHERE t.router=? AND t.state IN ('QUEUED','DISPATCHING','RUNNING') AND w.mode NOT IN ('paused','manual','released')", (router,))
-                if not pending or time.monotonic() >= end:
+                now = time.time()
+                task_ids = [task["id"] for task in pending if task["expires"] > now]
+                if not task_ids:
                     return 0
-                time.sleep(.5)
+                if remaining <= 0:
+                    print(f"Codex tasks still within deadline ({', '.join(task_ids)}); run `ai-work inbox` once to renew the watch, then end your turn.", file=sys.stderr)
+                    return 2
+                time.sleep(min(.5, remaining))
 
 
 def run(event):

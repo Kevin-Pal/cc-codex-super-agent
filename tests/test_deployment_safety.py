@@ -10,7 +10,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from claude_codex_workflow import paths, service
 from claude_codex_workflow.cli import main
@@ -238,7 +238,8 @@ class LifecycleSafetyTests(unittest.TestCase):
         self.manager.store.execute("UPDATE workers SET active_turn=NULL WHERE id=?", (thread,))
         self.manager.reconcile(self.manager.store.worker(thread))
         self.assertEqual(self.manager.store.worker(thread)["active_turn"], "unknown")
-        self.manager.cancel(task["task_id"], "router-a")
+        with self.assertRaisesRegex(ValueError, "Task already BLOCKED; nothing to cancel"):
+            self.manager.cancel(task["task_id"], "router-a")
         self.assertEqual(self.fake.threads[thread]["status"]["type"], "active")
 
     def test_legacy_shutdown_also_rejects_queued_temps(self):
@@ -329,6 +330,31 @@ class DeploymentCommandTests(unittest.TestCase):
                 service.restart_daemon(root=Path(temp), timeout=1)
             self.assertEqual([c.args[0] for c in rpc.call_args_list], ["shutdown_when_idle", "runtime_info"])
 
+    def test_disconnected_response_reader_is_quiet_without_hiding_other_errors(self):
+        for error in (BrokenPipeError(), ConnectionResetError()):
+            writer = Mock()
+            writer.write.side_effect = error
+            service._write_response(writer, {"ok": True})
+            writer.write.assert_called_once()
+        writer.write.side_effect = OSError("unexpected failure")
+        with self.assertRaisesRegex(OSError, "unexpected failure"):
+            service._write_response(writer, {"ok": True})
+
+    def test_restart_retries_only_readiness_after_a_transient_failure(self):
+        replies = [{"stopping": True}, RuntimeError("Coordinator unavailable"), ConnectionResetError(),
+                   {"daemon_current_matches": True}]
+        with tempfile.TemporaryDirectory() as temp, patch.object(service, "call", side_effect=replies) as rpc, \
+                patch.object(service, "wait_for_stop"), patch("time.sleep"):
+            self.assertTrue(service.restart_daemon(root=temp)["restarted"])
+        self.assertEqual([c.args[0] for c in rpc.call_args_list], ["shutdown_when_idle"] + ["runtime_info"] * 3)
+        self.assertEqual([c.kwargs["autostart"] for c in rpc.call_args_list], [False, True, False, False])
+
+    def test_restart_still_reports_unavailable_after_grace_period(self):
+        with patch.object(service, "call", side_effect=RuntimeError("Coordinator unavailable")), \
+                patch("time.monotonic", side_effect=[1, 7]):
+            with self.assertRaisesRegex(RuntimeError, "unavailable"):
+                service._replacement_runtime(Path("unused"))
+
     def test_restart_over_real_control_socket_with_fake_native_daemons(self):
         # Both processes and their state belong to this test, never the installed daemon.
         source = str(Path(__file__).resolve().parents[1] / "src")
@@ -351,11 +377,18 @@ service.serve(root=os.environ['CCW_HOME'])
             processes.append(first)
             try:
                 deadline = time.monotonic() + 5
-                while not (root / "control.sock").exists():
+                while True:
                     if time.monotonic() >= deadline or first.poll() is not None:
                         self.fail("Fake daemon did not start")
-                    time.sleep(.02)
+                    try:
+                        service.call("runtime_info", root=root, autostart=False, timeout=1)
+                        break
+                    except RuntimeError as error:
+                        if "Coordinator unavailable" not in str(error):
+                            raise
+                        time.sleep(.02)
                 old_pid = (root / "service.pid").read_text()
+                self.assertEqual(int(old_pid), first.pid)
 
                 def spawn(*args, **kwargs):
                     kwargs["env"] = env

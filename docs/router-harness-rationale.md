@@ -60,6 +60,36 @@ Claude Code 官方将 harness 描述为管理工具和模型所见上下文的�
 
 本项目继续使用既定的两类 Worker 和人的自建 session，见 [会话生命周期](session-lifecycle.md)。原生功能是设计参考，不重新引入已经退出默认流程的手工多 Claude nested recipe，也不要求用户改用 Claude Desktop。实际派发仍走现有 ai-work 与登记的 Codex 会话。
 
+## 会话、运行实例与客户端
+
+2026-11-04 澄清。理解多端同步和资源开销时，两种 harness 都需要区分以下三层，不能简单概括为“Claude 的 session 与 agent 分离，Codex 的两者绑定”。
+
+| 层次 | 含义 | 对本项目的意义 |
+| --- | --- | --- |
+| 持久会话 session/thread | 保存的历史、原生 ID 与可恢复状态 | 正式 Worker 身份可以延续，不要求始终打开一个独立终端 |
+| 运行实例 | 加载上下文、执行模型回合及工具的运行状态 | 会话已保存、已加载、正在执行是不同状态 |
+| 客户端 | CLI、Desktop、Remote 等输入与观察入口 | 多个入口可以访问同一工作线；是否共享运行实例取决于实际连接方式 |
+
+### 原生能力的边界
+
+Claude Code 能恢复保存的会话，也能 attach 仍在运行的 background session。官方还说明，两个终端不 fork 而 resume 同一会话时，消息会交错写进同一 transcript；显式 `/branch` 或 `--fork-session` 用于有意创建新会话分支。过去观察到的上下文分歧，不能仅凭体验就认定产生了新 session ID；共享 transcript 也不等于两个独立运行实例的上下文实时一致。[官方会话说明](https://code.claude.com/docs/en/sessions)
+
+Claude Code 的跨会话通信由 harness 的发现、投递和唤醒机制提供。本机可发现的运行会话需要绑定 inbox socket；接收端在工具调用之间处理消息，空闲时可以由消息启动新回合。仅在磁盘上保留一份会话历史，不等于存在可接收消息的本机运行端。该能力仍受版本、平台和 provider 等可用条件约束，不能从会话/实例的区分直接推导通信能力。[官方跨会话通信说明](https://code.claude.com/docs/en/cross-session-messaging)
+
+Codex 同样区分持久 thread 和已加载的运行状态：App Server 提供 `thread/read`、`thread/resume`、`thread/loaded/list`，也支持用 `thread/fork` 主动分支。因此，不把“每个 thread 都是一个永远常驻的 agent”当作前提。人和协调器访问同一原生后端、同一 thread 时可以延续共同工作线；仅有相同 ID，不能保证任意独立进程都共享运行上下文。[官方 App Server 文档](https://learn.chatgpt.com/docs/app-server)
+
+Codex 也有原生 subagent 编排能力；本项目解决的是跨 harness 的长期 Worker 管理、人工介入、同步与验收，不能用“Codex 没有 agent 通信”解释这套架构的必要性。[官方 Subagents 文档](https://learn.chatgpt.com/docs/agent-configuration/subagents)
+
+以上是本日官方文档的能力说明，不代表每个已安装版本均已验证。多客户端行为请结合 [Harness 兼容记录](harness-compatibility.md)和实际运行结果核对。
+
+### 本项目保留的设计 insight
+
+一个 Claude Router 负责理解意图、协调与验收，多条持久 Codex thread 承载执行上下文。人通过 Desktop 直接参与同一条 Worker 工作线，`ai-work` 协调器处理登记、派发、同步与通知。因此，无需为每条长期工作线分别维持一个 Claude 运行实例，也能保留团队协作和人工介入入口。
+
+这里的分工是 Router 承担语义判断、协调器处理确定性状态与接口；当前并非由 Claude 原生 Teams 直接管理 Codex。持久身份、运行生命周期、客户端可见性和项目共享知识各有边界；共同视图不能代替活跃回合检查、人工接管、新输入同步与写冲突处理。交互边界见 [Router–Worker API](worker-interaction.md)。
+
+减少额外常驻 Claude 进程是合理的资源收益预期，整体内存或 token 是否更低则需要实测：Codex 已加载 thread、MCP 和后台命令也可能占资源，进程空闲占内存不等于持续消耗模型 token。目前未做同等任务下的对照测量，不承诺固定节省比例，也不据此新增自动卸载或回收策略。
+
 ## Router 模型应按判断负担选择
 
 Router 虽不承担大部分工程执行，仍要同时维护多任务状态、识别人的意图变化、决定委派边界、为 Worker 写足约束、判断返工和验收证据，并完成最终交付。这些是关键判断工作，不能因为 Router 调用工具较少就默认用最小模型。

@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.5.14 — Final 0.5.x snapshot
+
+Changes since 0.4.2, grouped by the work they affect. Install from [SETUP.md](SETUP.md), then check `ai-work doctor` for a pending coordinator restart.
+
+### Task recovery and handoff
+
+- **0.5.14** — A successful late answer returns a deadline-blocked task to READY for review. Dismissed tasks stay closed. The queue checks again for human input during project verification, and a failed tier selection leaves unread messages visible. Model lookup now checks later catalog pages. Idle restarts tolerate brief startup delays and disconnected clients no longer produce spurious tracebacks.
+- **0.5.13** — Verified Codex restart continuations stay with the original task. Explicit cancellations stay closed. The owning Router can review a natively interrupted task with a result or linked continuation and a note.
+- **0.5.12** — An old turn still reported as running no longer hides the current task and stalls other Workers.
+- **0.5.5** — Use `review --verdict reject --note TEXT` to dismiss BLOCKED or INCONCLUSIVE work after checking for side effects. Cancelling a finished task now explains how to close it.
+
+### Parallel work and temporary worktrees
+
+- **0.5.11** — A descriptor for a deleted Claude sandbox bookkeeping directory no longer prevents cleanup.
+- **0.5.10** — Cleanup can remove known test caches and byte-identical files already saved at the same path in the source checkout. Empty sandbox bookkeeping directories no longer block removal. Errors identify remaining files, processes, branch mismatches and sandbox connection problems.
+- **0.5.9** — Steer a temporary Worker using its active turn ID. After cancellation, inspect the worktree and save any needed files. Explicit discard can remove a clean, idle checkout while retaining unmerged commits on its branch. The result flags unavailable native background evidence.
+- **0.5.4** — Up to three formal Workers under one Router can write in the same tree. Use `--exclusive` for integration or shared resources. Queued work can proceed when verified teammate patches explain the project changes.
+
+### Notifications and local diagnostics
+
+- **0.5.8** — `ai-work stats` shows local daily tool counts and error categories. Collection expires after 30 days unless renewed. Historical totals remain available.
+- **0.5.7** — Renewal reminders list up to three task IDs and skip expired tasks or tasks missing deadlines.
+- **0.5.6** — If a watch expires during work, run `ai-work inbox` once when prompted to renew it. Completion notifications take priority.
+
+### Worker settings and everyday use
+
+- **0.5.3** — Eligible Router-managed Workers follow newer models within the same family and keep their reasoning effort. Human locks receive an upgrade hint. Relative direct-work paths resolve from the calling directory. Cleanup records repeated deferrals only when the reason changes, and reconnect errors identify the socket and processing stage.
+- **0.5.2** — A model change made on your instructions stays locked across restarts. Use `control --unlock-model` with explicit authorization to return control to the Router.
+- **0.5.1** — Ordinary follow-ups inherit native settings. The Router can see detected Desktop changes and needs explicit human authorization to override them.
+- **0.5.0** — Shorter Router instructions and automatic synchronization reduce repeated context. Mark idle Workers inactive and restore them by stream or ID. Upgrades preserve surrounding instructions. An offline comparison tool helps check installations against a clean environment.
+
 ## 0.4.2 — 2026-11-09
 
 Final release of the 0.4 line. Changes since 0.3.0, grouped by what you will notice.

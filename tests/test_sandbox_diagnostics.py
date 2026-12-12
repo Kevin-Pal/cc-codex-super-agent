@@ -16,7 +16,7 @@ class SandboxDiagnosticTests(unittest.TestCase):
     def entries(self):
         choices = next(a.choices for a in cli.parser()._actions if isinstance(a, argparse._SubParsersAction))
         commands = sorted(set(choices) - {"daemon", "hook", "install", "uninstall"})
-        return [prefix + " " + name + ("" if name == "doctor" else " *")
+        return [prefix + " " + name + ("" if name in {"doctor", "stats"} else " *")
                 for prefix in ("ai-work", str(self.root / ".local/bin/ai-work")) for name in commands]
 
     def settings(self, entries):
@@ -62,7 +62,13 @@ class SandboxDiagnosticTests(unittest.TestCase):
 
     def test_existing_broad_prefix_is_recognized_but_never_recommended(self):
         self.settings(["ai-work *", str(self.root / ".local/bin/ai-work") + " *"])
-        self.assertEqual(self.doctor()["sandbox_exemptions_missing"], [])
+        self.assertEqual(set(self.doctor()["sandbox_exemptions_missing"]),
+                         {"ai-work stats", str(self.root / ".local/bin/ai-work") + " stats"})
+
+    def test_stats_exemption_is_exact_for_read_only_use(self):
+        expected = {"ai-work stats", str(self.root / ".local/bin/ai-work") + " stats"}
+        self.settings([entry + " *" if entry in expected else entry for entry in self.entries()])
+        self.assertEqual(set(self.doctor()["sandbox_exemptions_missing"]), expected)
 
     def test_missing_unreadable_or_invalid_settings_are_unknown_without_failing_doctor(self):
         result = self.doctor()

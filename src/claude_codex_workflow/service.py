@@ -17,6 +17,12 @@ from . import __version__
 from .manager import Manager, RUNTIME_RELEASE
 
 
+class CoordinationError(ValueError):
+    def __init__(self, message, details):
+        super().__init__(message)
+        self.details = details
+
+
 def public(value):
     if isinstance(value, dict):
         return {key: public(item) for key, item in value.items() if not key.startswith("_")}
@@ -76,15 +82,20 @@ def dispatch(manager, request):
                "router": manager.register_router, "steer": manager.steer, "takeover": manager.takeover,
                "direct": manager.direct, "inspect": manager.inspect, "repair": manager.repair,
                "workspace": manager.workspace, "review": manager.review,
-               "status": manager.status, "history": manager.history, "unread": manager.unread}
+               "status": manager.status, "history": manager.history, "unread": manager.unread,
+               "context": manager.context, "inbox": manager.inbox, "observe_sync": manager.observe_sync}
     if operation in methods:
         # Serialize control changes with dispatch, including the window before
         # the native turn ID has been returned. A cancel must not be overwritten
         # by a late RUNNING acknowledgment.
         with manager.lock:
-            if manager.draining and operation not in {"sync", "cancel", "control", "status", "history", "unread"}:
+            if manager.draining and operation not in {"sync", "cancel", "control", "status", "history", "unread", "context", "inbox", "observe_sync"}:
                 raise ValueError("Coordinator is stopping for restart; retry after it restarts")
-            return methods[operation](**p)
+            result = methods[operation](**p)
+            if operation in {"open", "adopt", "repair", "sync"}:
+                view = result if operation == "sync" else result["sync"]
+                manager.offer_sync(view, p["router"])
+            return result
     if operation in {"shutdown", "shutdown_when_idle"}:
         return shutdown_when_idle(manager, p.get("timeout", 0) if operation == "shutdown_when_idle" else 0)
     if operation == "runtime_info":
@@ -100,14 +111,19 @@ def dispatch(manager, request):
         task = store.task(p["task_id"])
         if task["router"] != p["router"]:
             raise ValueError("Task belongs to a different Router")
-        return {key: value for key, value in task.items() if key != "prompt" or p.get("with_prompt", False)}
-    if operation == "inbox":
-        columns = "id,worker,state,result,error,updated" + (",prompt" if p.get("with_prompt", False) else "")
-        return store.rows("SELECT " + columns + " FROM tasks WHERE router=? AND state IN ('READY','BLOCKED','FAILED','INCONCLUSIVE') ORDER BY updated", (p["router"],))
+        return {key: bool(value) if key == "exclusive" else value for key, value in task.items()
+                if key != "queue_context" and (key != "prompt" or p.get("with_prompt", False))}
     if operation == "events":
         rows = store.rows("SELECT e.* FROM events e LEFT JOIN workers w ON w.id=e.worker WHERE (w.router=? OR e.kind IN ('takeover_started','takeover_released','router_direct')) AND e.seq>? ORDER BY e.seq", (p["router"], p.get("after", 0)))
         return [row for row in rows if row["worker"] is not None or json.loads(row["payload"]).get("router") == p["router"]][:100]
     raise ValueError("Unknown coordinator operation")
+
+
+def _write_response(stream, response):
+    try:
+        stream.write((json.dumps(response, ensure_ascii=False) + "\n").encode())
+    except (BrokenPipeError, ConnectionResetError):
+        pass  # The caller left. Never repeat a request to deliver its response.
 
 
 def serve(root=None, native_socket=None):
@@ -137,7 +153,9 @@ def serve(root=None, native_socket=None):
                 response = {"ok": True, "result": public(dispatch(manager, json.loads(line)))}
             except Exception as error:
                 response = {"ok": False, "error": str(error)}
-            self.wfile.write((json.dumps(response, ensure_ascii=False) + "\n").encode())
+                if hasattr(error, "details"):
+                    response["details"] = public(error.details)
+            _write_response(self.wfile, response)
 
     class Server(socketserver.ThreadingUnixStreamServer):
         daemon_threads = True
@@ -163,6 +181,16 @@ def serve(root=None, native_socket=None):
         lockfile.close()
 
 
+def _connect_control(client, path):
+    try:
+        client.connect(str(path))
+    except PermissionError as error:
+        raise RuntimeError(
+            "Cannot reach the coordinator socket (Operation not permitted). Inside Claude's sandbox, "
+            "run ai-work as a standalone command (no pipes, &&, ; or $(…)) so its sandbox exemption applies."
+        ) from error
+
+
 def call(operation, params=None, root=None, autostart=True, timeout=60):
     root = Path(root or state_root())
     path = root / "control.sock"
@@ -171,7 +199,7 @@ def call(operation, params=None, root=None, autostart=True, timeout=60):
         client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         client.settimeout(timeout)
         try:
-            client.connect(str(path))
+            _connect_control(client, path)
             client.sendall(request)
             data = bytearray()
             while not data.endswith(b"\n"):
@@ -181,6 +209,8 @@ def call(operation, params=None, root=None, autostart=True, timeout=60):
                 data.extend(chunk)
             response = json.loads(data)
             if not response["ok"]:
+                if "details" in response:
+                    raise CoordinationError(response["error"], response["details"])
                 raise ValueError(response["error"])
             return response["result"]
         except (FileNotFoundError, ConnectionRefusedError):
@@ -197,7 +227,7 @@ def call(operation, params=None, root=None, autostart=True, timeout=60):
             while time.monotonic() < deadline:
                 probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                 try:
-                    probe.connect(str(path))
+                    _connect_control(probe, path)
                     break
                 except (FileNotFoundError, ConnectionRefusedError):
                     time.sleep(.1)
@@ -221,6 +251,22 @@ def wait_for_stop(root, timeout=15):
                 time.sleep(.05)
 
 
+def _replacement_runtime(root):
+    # Only the first probe may launch a process. Never replay shutdown or a mutation.
+    deadline = None
+    while True:
+        try:
+            return call("runtime_info", root=root, autostart=deadline is None, timeout=2)
+        except (RuntimeError, ConnectionError, TimeoutError) as error:
+            if isinstance(error, RuntimeError) and not str(error).startswith(("Coordinator unavailable", "Coordinator disconnected")):
+                raise
+            if deadline is None:
+                deadline = time.monotonic() + 5
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(.1)
+
+
 def restart_daemon(timeout=300, root=None):
     if not isinstance(timeout, (int, float)) or not 0 <= timeout <= 3600:
         raise ValueError("Idle timeout must be 0..3600 seconds")
@@ -242,7 +288,7 @@ def restart_daemon(timeout=300, root=None):
             if "Coordinator unavailable" not in str(error):
                 raise
         wait_for_stop(root)
-        info = call("runtime_info", root=root)
+        info = _replacement_runtime(root)
         if info.get("daemon_current_matches") is False:
             raise RuntimeError("Replacement daemon release does not match current; inspect doctor before another restart")
         return {"restarted": True, "native_codex_stopped": False, "runtime": info}

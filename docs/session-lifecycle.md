@@ -14,21 +14,42 @@
 
 2026-11-03 用户确认：
 
-- **正式 Worker = 长期分工。** 用户指定，或 Router 判断某方向需要长期维护、值得复用记忆时建立；不必过度谨慎。多一个正式条目对 AI 影响很小，人不想看可以在 Desktop archive；能复用上下文时收益很大。
+- **正式 Worker = 长期分工。** 用户指定，或 Router 判断某方向需要长期维护、值得复用记忆时建立；不必过度谨慎。多一个正式条目对 AI 影响很小，人不想看可以在 Desktop archive；归档只是人的视图偏好，Router 照常看见并续用，保留可复用的上下文。
 - **temp = 临时小任务。** 改一张图、做一个小实验、独立实现一个片段、一次性审查。需要和其他写任务并行或有冲突风险时，用 `--isolation worktree` 隔离，完成后由单一执行者集成。
-- **同树写入。** 正式 Worker 固定在 Router 的项目入口，靠划分文件/产出责任协作；当前程序对同树写任务统一排队，文件不同也不会自动放行并行。不计划为同树多个正式写者实现按文件租约。
+- **同树写入。** 正式 Worker 固定在 Router 的项目入口，靠划分文件/产出责任协作；同一 Router 的不同正式 Worker 默认同树并行，最多三个写者；同一 Worker 仍逐轮执行。跨 Router 重叠仍互斥。切分支、合并及其他共享状态变更使用 `--exclusive`，或由 Router 单独执行。
 
 这与 Claude Code 中 agent teams（长期角色）和 subagents（一次性、独立上下文）的关系相似，但执行者都是 Codex 原生会话，不启用 Claude 原生 Teams。
 
 ## 默认保留与按需查找
 
-默认生命周期是“任务验收后闲置，登记继续保留”，不需要手工设置 idle 状态，也不按空闲时长清退。明确一次性任务用 temp；需要几轮迭代就用正式 Worker，结束后仍可续用。`released` 只用于明确解除管理/移交，不是完成任务的例行动作。
+任务验收后默认闲置保留，不需要手工设置 idle，也不按空闲时长清退。Router 管理正式 Worker 的生命周期。
 
-新任务先在当前 Router 的登记中按方向/stream/路径查找，相关且授权仍适用时同步并复用；不用用户重新点名自己已经管理的闲置 Worker。个人或其他 Router 的会话仍需用户指名与控制权协调，不因此扫描接管全部原生历史。
+| 生命周期 | 含义 | 操作与可见性 |
+| --- | --- | --- |
+| active | Router 当前跟踪的长期工作线；派发仍受 automatic/manual/paused 等控制约束 | 出现在默认 `list` 和 hook 优先摘要中；空闲不等于停用 |
+| inactive | 阶段完成、近期用不上，保留登记、原生 ID 和上下文 | `control WORKER_ID inactive` 停用；默认名单和每轮摘要隐藏，后台不轮询、恢复或清理；一条 `control WORKER_ID automatic` 恢复 |
+| deleted（仅 TBD） | 真正删除，只能由用户明确指示 | 本轮未实现；原生删除接口尚未核实，不把停用、解除管理或闲置当作删除授权 |
 
-用户钦点的主要 Worker 可用 `control THREAD --pin` 保留优先展示；`--unpin` 只撤销偏好，不释放、不删除、不解除 manual/paused。`list` 优先展示忙碌、待处理、置顶和近期工作线；hook 只取前十个正式/已纳管个人会话，其他可用 `list --query TEXT` 按需查询，避免每次加载全部历史。`list --all` 只额外显示本 Router 已解除管理的登记，不自动恢复权限。
+另有 `released`，只用于明确解除管理/移交，恢复仍需 `adopt`；已有 released 不迁移。它与 inactive 不同：inactive 仍属原 Router，可直接恢复。明确一次性任务用 temp；需要长期上下文的工作线用正式 Worker，阶段完成后由 Router 按近期需要决定是否停用，不自动把每次任务完成都设为 inactive。
 
-Desktop 归档是人的历史管理入口，与本框架的解除管理分开；当前未把归档事件接为可靠停派信号，不自动归档/反归档。需要停止自动管理时先结束/核查任务，再显式 released。后台闲置扫描降频先 TBD，保留当前人工回合探测及写入互斥。
+新任务先用 `list --query TEXT` 按方向/stream/路径/ID 搜索当前 Router 的登记；查询包含 inactive，并以 `mode=inactive`、`inactive=true` 标记，但不会自动恢复。默认 `list` 隐藏 inactive；`list --all` 同时包含 inactive 和 released。hook 在过滤 inactive 后取前十条，并附所属 inactive 数量；历史任务仍可由 `result`、`inbox`、`review` 查询和验收，不重复触发每轮提醒。个人或其他 Router 的会话仍需用户指名与控制权协调，不因此扫描接管全部原生历史。
+
+停用只允许本 Router 名下的正式 Worker。存在活动 turn、QUEUED/DISPATCHING/RUNNING 任务，或处于 manual/paused 时拒绝；原生状态读不到也不改变状态。有未解决的旧工作树登记或 path repair 时先处理，避免回滚后旧清理/恢复流程误碰该会话。停用会自动取消 pin，省去一次单独调用；inactive 期间不能 pin，恢复时可同时 `--pin`。停用不发送原生归档、删除或中断请求。
+
+`send`/`steer` 对 inactive 直接拒绝，并给出恢复命令，不替 Router 自动恢复。`open --stream S` 在创建前检查自己的正式登记；同 stream 的 inactive 会恢复并复用原 ID，返回 `reactivated: true` 和 sync token，不另建、不改变原档位/权限。确需独立工作线用新的 stream，无额外 `--new` 参数；若旧版留下多个同 stream 登记，先处理歧义，不猜一个或继续新建。恢复会 resume 原生上下文；之后仍遵守同步、人工活跃回合及写入互斥检查。
+
+用户钦点的主要 Worker 可用 `control THREAD --pin` 保留优先展示；`--unpin` 只撤销偏好，不释放、不删除、不解除 manual/paused。active 名单优先展示忙碌、待处理、置顶和近期工作线；hook 只取前十个正式/已纳管个人会话，其他按需查询，避免每次加载全部历史。
+
+## 人的 Desktop 与 Router 的两套视角
+
+人的原生视图与 Router 的生命周期互不影响。框架不设计、读取或跟随 Desktop 的 archive/unarchive 状态；它只复用原生会话。决定的理由与历史只读接口观察见 [设计决定](design-decisions.md#desktop-归档与-router-使用解耦2026-11-03-定案)，此处规定操作边界：
+
+| 视角 | 谁操作 | 影响什么 | 不影响什么 |
+| --- | --- | --- | --- |
+| Desktop archive/unarchive | 人使用 Desktop 原生功能 | 人的会话列表与视图偏好 | Router 的 active/inactive、名单、hook、派发、mode 和 pin |
+| Router active/inactive | Router 按任务需要操作 `control` 或复用 `open` | 自己的跟踪、摘要、后台轮询和派发准入 | 人的 Desktop 归档状态和会话历史 |
+
+例如，人归档一个 active Worker，Router 照常发现和复用；Router 停用一个原本未归档的 Worker，Desktop 里仍照常可见。released 另表示解除管理，不删除原生会话；deleted 只能在用户明确指示后另行实施，当前仅 TBD。后台 active Worker 的闲置扫描降频仍 TBD，当前保留人工回合探测及写入互斥。
 
 ## Desktop 显示与生命周期分开
 

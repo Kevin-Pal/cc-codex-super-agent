@@ -20,10 +20,10 @@ class RouterSkillContractTests(unittest.TestCase):
         return (Path(__file__).resolve().parents[1] / "skills/claude-codex-router/SKILL.md").read_text()
 
     def test_queued_revision_cancels_before_resync_and_only_replacement_dispatches(self):
-        line = next((line for line in self.skill().splitlines() if "ai-work cancel TASK_ID" in line), "")
-        self.assertTrue(line, "Router skill must describe revising a queued task")
-        self.assertLess(line.index("cancel TASK_ID"), line.index("sync WORKER_ID"))
-        self.assertLess(line.index("sync WORKER_ID"), line.index("send"))
+        path = Path(__file__).resolve().parents[1] / "skills/claude-codex-router/references/commands.md"
+        procedure = path.read_text().split("## 修改尚未运行的排队任务", 1)[1].split("## ", 1)[0]
+        self.assertLess(procedure.index("cancel TASK_ID"), procedure.index("sync WORKER_ID"))
+        self.assertLess(procedure.index("sync WORKER_ID"), procedure.index("send"))
         opened = self.opened()
         tid = opened["worker"]["id"]
         old = self.send(opened)
@@ -53,5 +53,6 @@ class RouterSkillContractTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         version = tomllib.loads((root / "pyproject.toml").read_text())["project"]["version"]
         self.assertEqual(__version__, version)
-        heading = next(line for line in (root / "CHANGELOG.md").read_text().splitlines() if line.startswith("## "))
+        heading = next(line for line in (root / "CHANGELOG.md").read_text().splitlines()
+                       if line.startswith("## ") and line.split()[1] != "Unreleased")
         self.assertEqual(heading.split()[1], version)

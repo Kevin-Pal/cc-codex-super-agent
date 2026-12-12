@@ -11,7 +11,7 @@
 ## Next: evidence-led improvements
 
 - Validate a complete two-real-Worker change through parallel work, serial branch integration, combined checks and retention; fixed project authority and managed temp preparation/checked cleanup are already implemented.
-- Add explicit file/resource write leases only with evidence that they improve on the current conservative same-tree writer queue.
+- Add explicit file/resource write leases only with evidence that they improve on the current same-tree concurrency cap and exclusive mode.
 - Track concurrent documentation edits and shared external resources without treating a worktree as OS isolation.
 - Compact/paginated result views that avoid echoing a work package, typed artifact/evidence manifests and context budgets with escape hatches for review.
 - Privacy-preserving measurements of transferred text, duplicate inputs, latency and observed token usage; do not claim a saving percentage before measuring it.

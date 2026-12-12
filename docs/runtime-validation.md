@@ -1,5 +1,9 @@
 # Validation evidence and limits
 
+## Public 0.5.14 snapshot
+
+All 410 tests passed on Linux. The export checks use synthetic Workers and a temporary installation. They cover task recovery, concurrent dispatch, model locks, cleanup and preservation of user-owned settings. The simulation exercises hook context, doctor and a task reaching READY using a fake backend. Real accounts, native Desktop interactions and macOS require separate checks.
+
 ## Public 0.4.2 snapshot — 2026-11-09
 
 This is the final 0.4.x source snapshot. The maintainer reports the 0.4.2 line has completed routine use with Claude Code 2.1.317 and native Codex 0.167.0, including human corrections and recovery after a native-backend upgrade. That dated observation is not an exhaustive compatibility matrix or a fresh real-model trial of every public file.
@@ -20,6 +24,6 @@ The 0.4.1/0.4.2 regressions add question-tool policy, compact Router echo, FAILE
 - Ephemeral threads do not promise restart recovery: earlier probes could read active summaries but could not resume or recover durable turn history/completion events after coordinator reconnection. Unknown dispatches are not replayed.
 - Hooks enforce workflow roles for covered tools; arbitrary Bash writes and same-user OS access are not isolated. Native human turns and external resources still require explicit coordination.
 - Synthetic doctor/task/hook output uses an in-process fake native catalog and isolated state. It does not validate a new model, subscription, provider or Desktop UI interaction.
-- macOS 0.4.2 native acceptance and newer untested backend combinations remain unverified. No performance, token-saving or cost percentage has been established. Long tasks beyond the wakeup window may need inbox or another user turn.
+- macOS 0.4.2 native acceptance and newer untested backend combinations remain unverified. No performance, token-saving or cost percentage has been established. When a live task outlasts a watch, run `ai-work inbox` once on the renewal reminder. If the client stops delivering hooks, check the inbox manually.
 
 See [compatibility](harness-compatibility.md), [operations](runtime-operations.md), [interaction](worker-interaction.md) and [platform boundaries](platforms.md).
